@@ -1,5 +1,3 @@
-import math
-
 from strava_recommender.geo import (
     angular_distance,
     bearing_degrees,

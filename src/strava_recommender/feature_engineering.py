@@ -34,11 +34,8 @@ def build_feature_matrix(
     if not routed:
         return pd.DataFrame()
 
-    route_lookup = {r.route_id: r for r in routes}
-
     records = []
     for a in routed:
-        route = route_lookup[a.route_id]
         hour = a.start_time.hour + a.start_time.minute / 60.0
         wind_rad = math.radians(a.wind_deg)
         hour_rad = 2 * math.pi * hour / 24.0

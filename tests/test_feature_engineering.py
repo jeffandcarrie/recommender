@@ -1,7 +1,3 @@
-import math
-
-import pandas as pd
-
 from strava_recommender.clustering import cluster_activities
 from strava_recommender.feature_engineering import (
     FEATURE_COLUMNS,

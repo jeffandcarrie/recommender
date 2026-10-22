@@ -459,8 +459,6 @@ def serve(
 @app.command()
 def status() -> None:
     """Show current data and model status."""
-    from pathlib import Path
-
     from strava_recommender.config import get_settings
     from strava_recommender.storage import load_activities, load_routes
 

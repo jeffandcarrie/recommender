@@ -6,7 +6,6 @@ from rich.console import Console
 
 from strava_recommender.feature_engineering import FEATURE_COLUMNS, build_prediction_features
 from strava_recommender.geo import bearing_to_compass
-from strava_recommender.models.route import Route
 from strava_recommender.storage import load_activities, load_model, load_routes
 from strava_recommender.weather_client import get_current_weather
 

@@ -1,5 +1,3 @@
-import pandas as pd
-
 from strava_recommender.clustering import cluster_activities
 from strava_recommender.feature_engineering import FEATURE_COLUMNS, build_feature_matrix
 from strava_recommender.predictor import train as train_model

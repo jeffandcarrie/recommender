@@ -1,7 +1,5 @@
 from unittest.mock import patch
 
-import pandas as pd
-
 from strava_recommender.clustering import cluster_activities
 from strava_recommender.feature_engineering import build_feature_matrix
 from strava_recommender.predictor import train as train_model
@@ -23,7 +21,7 @@ class TestRecommender:
         return routes
 
     def test_recommend_returns_ranked_routes(self, sample_activities, tmp_data_dir, sample_weather):
-        routes = self._setup_model(sample_activities, tmp_data_dir)
+        self._setup_model(sample_activities, tmp_data_dir)
 
         with patch("strava_recommender.recommender.get_current_weather", return_value=sample_weather):
             results = recommend(top_n=3)
