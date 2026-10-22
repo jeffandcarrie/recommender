@@ -24,6 +24,7 @@ import {
 import {
   Bucket,
   ClusteredRoute,
+  GainMetric,
   Metric,
   Recommendation,
   fetchActivities,
@@ -301,13 +302,23 @@ function formatIsoWeek(dateInput: string): string {
   const date = new Date(dateInput);
   if (Number.isNaN(date.getTime())) return "—";
 
-  const isoDate = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+  const isoDate = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
   const day = isoDate.getUTCDay() || 7;
   isoDate.setUTCDate(isoDate.getUTCDate() + 4 - day);
 
   const yearStart = new Date(Date.UTC(isoDate.getUTCFullYear(), 0, 1));
   const weekNumber = Math.ceil((((isoDate.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
   return `${isoDate.getUTCFullYear()}-W${weekNumber}`;
+}
+
+function formatIsoWeekRange(dateInput: string): string {
+  const start = new Date(`${dateInput.slice(0, 10)}T00:00:00Z`);
+  if (Number.isNaN(start.getTime())) return "—";
+  const end = new Date(start);
+  end.setUTCDate(end.getUTCDate() + 6);
+  const formatDate = (date: Date) =>
+    date.toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
+  return `${formatDate(start)}–${formatDate(end)}, ${end.getUTCFullYear()}`;
 }
 
 function parseDuration(input: string): number | null {
@@ -323,10 +334,10 @@ function parseDuration(input: string): number | null {
   return null;
 }
 
-function PerformanceGainCard() {
+function PerformanceGainCard({ metric }: { metric: GainMetric }) {
   const { data, isLoading, error } = useQuery({
-    queryKey: ["performance-gains"],
-    queryFn: fetchPerformanceGains,
+    queryKey: ["performance-gains", metric],
+    queryFn: () => fetchPerformanceGains(metric),
   });
 
   return (
@@ -338,7 +349,11 @@ function PerformanceGainCard() {
       {isLoading && <div className="muted">Loading gains…</div>}
       {error && <div className="error">{(error as Error).message}</div>}
       {data && data.length === 0 && (
-        <div className="muted">Not enough route history yet to compare gains.</div>
+        <div className="muted">
+          {metric === "normalized_power"
+            ? "No comparable rides with normalized power recorded yet."
+            : "Not enough repeated route history with average-power data to compare work."}
+        </div>
       )}
       {data && data.length > 0 && (
         <div className="routes-list">
@@ -352,13 +367,13 @@ function PerformanceGainCard() {
                   )}
                 </span>
                 <span className="muted" style={{ fontSize: 12 }}>
-                  +{row.improvement_watts.toFixed(0)} W
+                  +{row.improvement_value.toFixed(0)} {row.metric_unit}
                 </span>
               </div>
               <div className="route-row-weather">
                 <span>{new Date(row.start_time).toLocaleDateString()}</span>
                 <span>
-                  {row.power_metric} {row.current_power_watts.toFixed(0)} W vs {row.baseline_power_watts.toFixed(0)} W
+                  {row.power_metric} {row.current_value.toFixed(0)} {row.metric_unit} vs {row.baseline_value.toFixed(0)} {row.metric_unit}
                 </span>
                 <span>
                   {row.weather_condition || "—"} · {row.temp_c.toFixed(0)}°C
@@ -375,10 +390,16 @@ function PerformanceGainCard() {
   );
 }
 
-function WeeklyPerformanceGainCard() {
+function WeeklyPerformanceGainCard({
+  metric,
+  setMetric,
+}: {
+  metric: GainMetric;
+  setMetric: (metric: GainMetric) => void;
+}) {
   const { data, isLoading, error } = useQuery({
-    queryKey: ["weekly-performance-gains"],
-    queryFn: fetchWeeklyPerformanceGains,
+    queryKey: ["weekly-performance-gains", metric],
+    queryFn: () => fetchWeeklyPerformanceGains(metric),
   });
 
   const chartData = data
@@ -390,20 +411,34 @@ function WeeklyPerformanceGainCard() {
         .map((row) => ({
           week: formatIsoWeek(row.week_start),
           volume_km: row.total_distance_km,
-          gain_watts: row.total_improvement_watts,
+          gain: row.total_improvement,
         }))
     : [];
 
   return (
     <div className="card">
-      <h2>Best power-gain weeks</h2>
+      <div className="route-row-head">
+        <h2>Performance gains by week</h2>
+        <select
+          aria-label="Performance gain metric"
+          value={metric}
+          onChange={(event) => setMetric(event.target.value as GainMetric)}
+        >
+          <option value="normalized_power">Normalized power</option>
+          <option value="total_kj">Total work (kJ)</option>
+        </select>
+      </div>
       <p className="muted" style={{ marginTop: 0, fontSize: 12 }}>
-        Week-start dates. Each point represents one full ISO week of riding.
+        Monday–Sunday weeks. Gain is versus the same route&apos;s median {metric === "normalized_power" ? "normalized power" : "total work"}.
       </p>
       {isLoading && <div className="muted">Loading weekly gains…</div>}
       {error && <div className="error">{(error as Error).message}</div>}
       {data && data.length === 0 && (
-        <div className="muted">Not enough weekly route history yet to compare gains.</div>
+        <div className="muted">
+          {metric === "normalized_power"
+            ? "No rides with normalized power recorded yet."
+            : "Not enough repeated route history with average-power data to compare work."}
+        </div>
       )}
       {chartData.length > 0 && (
         <div style={{ height: 180, marginBottom: 18 }}>
@@ -421,7 +456,7 @@ function WeeklyPerformanceGainCard() {
               <Tooltip
                 contentStyle={{ background: "#161a22", border: "1px solid #2a3040" }}
                 formatter={(value: number, name: string) => {
-                  if (name === "gain_watts") return `${value.toFixed(0)} W`;
+                  if (name === "gain") return `${value.toFixed(0)} ${metric === "normalized_power" ? "W" : "kJ"}`;
                   if (name === "volume_km") return `${value.toFixed(0)} km`;
                   return value;
                 }}
@@ -429,11 +464,11 @@ function WeeklyPerformanceGainCard() {
               <Line
                 yAxisId="left"
                 type="monotone"
-                dataKey="gain_watts"
+                dataKey="gain"
                 stroke="#fc4c02"
                 strokeWidth={2}
                 dot={{ r: 3 }}
-                name="gain_watts"
+                name="gain"
               />
               <Line
                 yAxisId="right"
@@ -450,12 +485,12 @@ function WeeklyPerformanceGainCard() {
       )}
       {data && data.length > 0 && (
         <div className="routes-list">
-          {data.slice(0, 10).map((row) => (
+          {data.slice(-10).reverse().map((row) => (
             <div key={row.week} className="route-row">
               <div className="route-row-head">
-                <span className="route-row-title">{formatIsoWeek(row.week_start)}</span>
+                <span className="route-row-title">{formatIsoWeekRange(row.week_start)}</span>
                 <span className="muted" style={{ fontSize: 12 }}>
-                  +{row.total_improvement_watts.toFixed(0)} W
+                  +{row.total_improvement.toFixed(0)} {row.metric_unit}
                 </span>
               </div>
               <div className="route-row-weather">
@@ -467,7 +502,7 @@ function WeeklyPerformanceGainCard() {
                 {row.training_summary}
               </div>
               <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
-                Route mix: {row.route_names.slice(0, 3).join(" · ") || "Route mix"}
+                Route mix: {row.route_names.slice(0, 3).join(" · ") || "No route gains"}
               </div>
             </div>
           ))}
@@ -798,6 +833,7 @@ function UnitsToggle({
 }
 
 export function App() {
+  const [gainMetric, setGainMetric] = useState<GainMetric>("total_kj");
   const [units, setUnits] = useState<UnitSystem>(() => {
     const stored = localStorage.getItem("units");
     return stored === "imperial" ? "imperial" : "metric";
@@ -818,8 +854,8 @@ export function App() {
           <UnitsToggle units={units} setUnits={setUnits} />
         </div>
         <SummaryCard />
-        <PerformanceGainCard />
-        <WeeklyPerformanceGainCard />
+        <PerformanceGainCard metric={gainMetric} />
+        <WeeklyPerformanceGainCard metric={gainMetric} setMetric={setGainMetric} />
         <RecommendCard />
         <RoutesCard />
         <TimeseriesCard />

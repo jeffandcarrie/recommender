@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from strava_recommender.analysis import build_performance_gains, build_weekly_performance_gains
+from strava_recommender.analysis import GainMetric, build_performance_gains, build_weekly_performance_gains
 from strava_recommender.geo import bearing_to_compass
 from strava_recommender.models.activity import EnrichedActivity
 from strava_recommender.storage import load_activities, load_routes
@@ -88,9 +88,14 @@ class PerformanceGain(BaseModel):
     location_name: str | None
     strava_id: int
     start_time: str
-    current_power_watts: float
-    baseline_power_watts: float
-    improvement_watts: float
+    metric: GainMetric
+    metric_unit: str
+    current_value: float
+    baseline_value: float
+    improvement_value: float
+    current_power_watts: float | None
+    baseline_power_watts: float | None
+    improvement_watts: float | None
     power_metric: str
     distance_km: float
     elevation_gain_m: float
@@ -104,9 +109,12 @@ class WeeklyPerformanceGain(BaseModel):
     week_start: str
     route_names: list[str]
     ride_count: int
-    total_improvement_watts: float
-    avg_improvement_watts: float
-    peak_improvement_watts: float
+    metric: GainMetric
+    metric_unit: str
+    total_improvement: float
+    avg_improvement: float
+    peak_improvement: float
+    total_improvement_watts: float | None
     total_distance_km: float
     total_elevation_m: float
     avg_power_watts: float
@@ -268,17 +276,17 @@ def create_app() -> FastAPI:
         return points
 
     @app.get("/api/stats/performance-gains", response_model=list[PerformanceGain])
-    def get_performance_gains() -> list[PerformanceGain]:
+    def get_performance_gains(metric: GainMetric = "total_kj") -> list[PerformanceGain]:
         activities = load_activities()
         routes = load_routes()
-        rows = build_performance_gains(activities, routes)
+        rows = build_performance_gains(activities, routes, metric=metric)
         return [PerformanceGain(**row) for row in rows]
 
     @app.get("/api/stats/weekly-performance-gains", response_model=list[WeeklyPerformanceGain])
-    def get_weekly_performance_gains() -> list[WeeklyPerformanceGain]:
+    def get_weekly_performance_gains(metric: GainMetric = "total_kj") -> list[WeeklyPerformanceGain]:
         activities = load_activities()
         routes = load_routes()
-        rows = build_weekly_performance_gains(activities, routes)
+        rows = build_weekly_performance_gains(activities, routes, metric=metric)
         return [WeeklyPerformanceGain(**row) for row in rows]
 
     @app.get("/api/recommend")

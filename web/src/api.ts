@@ -7,6 +7,7 @@ export type Metric =
   | "moving_minutes";
 
 export type Bucket = "month" | "week";
+export type GainMetric = "normalized_power" | "total_kj";
 
 export type TimeseriesPoint = {
   date: string;
@@ -20,9 +21,14 @@ export type PerformanceGain = {
   location_name: string | null;
   strava_id: number;
   start_time: string;
-  current_power_watts: number;
-  baseline_power_watts: number;
-  improvement_watts: number;
+  metric: GainMetric;
+  metric_unit: string;
+  current_value: number;
+  baseline_value: number;
+  improvement_value: number;
+  current_power_watts: number | null;
+  baseline_power_watts: number | null;
+  improvement_watts: number | null;
   power_metric: string;
   distance_km: number;
   elevation_gain_m: number;
@@ -36,9 +42,12 @@ export type WeeklyPerformanceGain = {
   week_start: string;
   route_names: string[];
   ride_count: number;
-  total_improvement_watts: number;
-  avg_improvement_watts: number;
-  peak_improvement_watts: number;
+  metric: GainMetric;
+  metric_unit: string;
+  total_improvement: number;
+  avg_improvement: number;
+  peak_improvement: number;
+  total_improvement_watts: number | null;
   total_distance_km: number;
   total_elevation_m: number;
   avg_power_watts: number;
@@ -91,11 +100,11 @@ export const fetchTimeseries = (metric: Metric, bucket: Bucket) =>
     `/api/stats/timeseries?metric=${metric}&bucket=${bucket}`,
   );
 
-export const fetchPerformanceGains = () =>
-  get<PerformanceGain[]>(`/api/stats/performance-gains`);
+export const fetchPerformanceGains = (metric: GainMetric) =>
+  get<PerformanceGain[]>(`/api/stats/performance-gains?metric=${metric}`);
 
-export const fetchWeeklyPerformanceGains = () =>
-  get<WeeklyPerformanceGain[]>(`/api/stats/weekly-performance-gains`);
+export const fetchWeeklyPerformanceGains = (metric: GainMetric) =>
+  get<WeeklyPerformanceGain[]>(`/api/stats/weekly-performance-gains?metric=${metric}`);
 
 export const fetchHeadwindScatter = () =>
   get<HeadwindPoint[]>(`/api/stats/headwind-scatter`);

@@ -1,6 +1,7 @@
 from collections import defaultdict
-from datetime import date, datetime
-from statistics import median
+from datetime import date, datetime, timedelta
+from statistics import median, quantiles
+from typing import Literal
 
 from strava_recommender.models.activity import EnrichedActivity
 from strava_recommender.models.route import Route
@@ -26,23 +27,29 @@ def calculate_normalized_power(watts: list[float], window_seconds: int) -> float
     return round((sum(v ** 4 for v in window) / len(window)) ** 0.25, 2)
 
 
-def _power_value(activity: EnrichedActivity) -> float | None:
-    if activity.np_20m_watts is not None:
-        return activity.np_20m_watts
-    if activity.np_5m_watts is not None:
-        return activity.np_5m_watts
-    if activity.weighted_average_watts is not None:
-        return activity.weighted_average_watts
-    if activity.average_watts is not None:
-        return activity.average_watts
-    return activity.average_speed_mps * 3.6
+GainMetric = Literal["normalized_power", "total_kj"]
+
+
+def _gain_value(activity: EnrichedActivity, metric: GainMetric) -> float | None:
+    if metric == "normalized_power":
+        if activity.np_20m_watts is not None:
+            return float(activity.np_20m_watts)
+        if activity.np_5m_watts is not None:
+            return float(activity.np_5m_watts)
+        return None
+
+    if activity.average_watts is None or activity.moving_seconds <= 0:
+        return None
+    return activity.average_watts * activity.moving_seconds / 1000
 
 
 def build_performance_gains(
     activities: list[EnrichedActivity],
     routes: list[Route] | None = None,
+    metric: GainMetric = "total_kj",
+    limit: int | None = 10,
 ) -> list[dict]:
-    """Rank rides by how much higher their power was than that route's historical norm."""
+    """Rank rides by improvement over the same route's median for the selected metric."""
     if not activities:
         return []
 
@@ -58,18 +65,18 @@ def build_performance_gains(
             continue
 
         for activity in route_activities:
-            current_power = _power_value(activity)
-            if current_power is None:
+            current_value = _gain_value(activity, metric)
+            if current_value is None:
                 continue
 
             others = [a for a in route_activities if a.strava_id != activity.strava_id]
-            other_powers = [p for p in (_power_value(a) for a in others) if p is not None]
-            if not other_powers:
+            other_values = [value for value in (_gain_value(a, metric) for a in others) if value is not None]
+            if not other_values:
                 continue
 
-            baseline_power = median(other_powers)
-            improvement_watts = current_power - baseline_power
-            if improvement_watts <= 0:
+            baseline_value = median(other_values)
+            improvement_value = current_value - baseline_value
+            if improvement_value <= 0:
                 continue
 
             current_speed_kmh = activity.average_speed_mps * 3.6
@@ -84,14 +91,19 @@ def build_performance_gains(
                     "location_name": route.location_name if route else None,
                     "strava_id": activity.strava_id,
                     "start_time": activity.start_time.isoformat(),
-                    "current_power_watts": current_power,
-                    "baseline_power_watts": baseline_power,
-                    "improvement_watts": improvement_watts,
+                    "metric": metric,
+                    "metric_unit": "W" if metric == "normalized_power" else "kJ",
+                    "current_value": current_value,
+                    "baseline_value": baseline_value,
+                    "improvement_value": improvement_value,
+                    "current_power_watts": current_value if metric == "normalized_power" else None,
+                    "baseline_power_watts": baseline_value if metric == "normalized_power" else None,
+                    "improvement_watts": improvement_value if metric == "normalized_power" else None,
                     "average_speed_kmh": current_speed_kmh,
                     "current_speed_kmh": current_speed_kmh,
                     "baseline_speed_kmh": baseline_speed_kmh,
                     "improvement_kmh": improvement_kmh,
-                    "power_metric": "20m NP" if activity.np_20m_watts is not None else "5m NP" if activity.np_5m_watts is not None else "weighted avg watts" if activity.weighted_average_watts is not None else "speed fallback",
+                    "power_metric": "20m NP" if activity.np_20m_watts is not None else "5m NP" if activity.np_5m_watts is not None else "average watts × moving time",
                     "distance_km": activity.distance_m / 1000,
                     "elevation_gain_m": activity.elevation_gain_m,
                     "weighted_average_watts": activity.weighted_average_watts,
@@ -100,8 +112,8 @@ def build_performance_gains(
                 }
             )
 
-    gains.sort(key=lambda row: row["improvement_watts"], reverse=True)
-    return gains[:10]
+    gains.sort(key=lambda row: row["improvement_value"], reverse=True)
+    return gains if limit is None else gains[:limit]
 
 
 def _week_key_for_activity(activity: EnrichedActivity) -> str:
@@ -121,19 +133,33 @@ def _activity_power_value(activity: EnrichedActivity) -> float | None:
     return None
 
 
-def _hard_session_count(activities: list[EnrichedActivity]) -> int:
-    count = 0
-    for activity in activities:
-        power = _activity_power_value(activity)
-        if power is not None and power >= 250:
-            count += 1
-            continue
-        if activity.average_watts is not None and activity.average_watts >= 220:
-            count += 1
-            continue
-        if activity.average_speed_mps * 3.6 >= 38 and activity.distance_m >= 4000:
-            count += 1
-    return count
+def _hard_power_threshold(
+    activities: list[EnrichedActivity],
+    week_start: date,
+) -> float | None:
+    history_start = week_start - timedelta(days=180)
+    history = [
+        power
+        for activity in activities
+        if history_start <= activity.start_time.date() < week_start
+        if (power := _activity_power_value(activity)) is not None
+    ]
+    if len(history) < 5:
+        return None
+    return quantiles(history, n=5, method="inclusive")[3]
+
+
+def _hard_session_count(
+    activities: list[EnrichedActivity],
+    threshold: float | None,
+) -> int:
+    if threshold is None:
+        return 0
+    return sum(
+        1
+        for activity in activities
+        if (power := _activity_power_value(activity)) is not None and power >= threshold
+    )
 
 
 def _build_key_driver(row: dict) -> str:
@@ -198,11 +224,13 @@ def _build_training_summary(row: dict) -> str:
 def build_weekly_performance_gains(
     activities: list[EnrichedActivity],
     routes: list[Route] | None = None,
+    metric: GainMetric = "total_kj",
 ) -> list[dict]:
-    """Aggregate ride-level performance gains into the strongest weeks for a rider."""
-    gains = build_performance_gains(activities, routes)
-    if not gains:
+    """Aggregate ride gains and activity totals into continuous ISO weeks."""
+    if not activities:
         return []
+
+    gains = build_performance_gains(activities, routes, metric=metric, limit=None)
 
     by_week: dict[str, list[dict]] = defaultdict(list)
     for gain in gains:
@@ -215,13 +243,25 @@ def build_weekly_performance_gains(
     for activity in activities:
         week_activity_totals[_week_key_for_activity(activity)].append(activity)
 
-    all_week_keys = sorted(set(by_week) | set(week_activity_totals))
+    activity_week_starts = sorted(
+        date.fromisocalendar(
+            activity.start_time.isocalendar().year,
+            activity.start_time.isocalendar().week,
+            1,
+        )
+        for activity in activities
+    )
+    all_week_keys: list[str] = []
+    current_week_start = activity_week_starts[0]
+    while current_week_start <= activity_week_starts[-1]:
+        iso = current_week_start.isocalendar()
+        all_week_keys.append(f"{iso.year}-W{iso.week:02d}")
+        current_week_start += timedelta(weeks=1)
+
     summaries: list[dict] = []
     for index, week_key in enumerate(all_week_keys):
         week_gains = by_week.get(week_key, [])
         week_activities = week_activity_totals.get(week_key, [])
-        if not week_gains or not week_activities:
-            continue
 
         iso_year, iso_week = week_key.split("-W")
         week_start = date.fromisocalendar(int(iso_year), int(iso_week), 1)
@@ -236,7 +276,7 @@ def build_weekly_performance_gains(
                 route_names.append(route_name)
                 seen.add(route_name)
 
-        total_improvement = sum(float(gain["improvement_watts"]) for gain in week_gains)
+        total_improvement = sum(float(gain["improvement_value"]) for gain in week_gains)
         total_distance_km = sum(activity.distance_m / 1000 for activity in week_activities)
         total_elevation_m = sum(activity.elevation_gain_m for activity in week_activities)
         avg_power = sum(
@@ -247,7 +287,8 @@ def build_weekly_performance_gains(
             1,
             sum(1 for value in (_activity_power_value(activity) for activity in week_activities) if value is not None),
         )
-        hard_sessions = _hard_session_count(week_activities)
+        hard_threshold = _hard_power_threshold(activities, week_start)
+        hard_sessions = _hard_session_count(week_activities, hard_threshold)
 
         previous_week_key = None
         if index > 0:
@@ -263,7 +304,11 @@ def build_weekly_performance_gains(
         if previous_week_key and previous_week_key in week_activity_totals:
             prev_activities = week_activity_totals[previous_week_key]
             prev["previous_week_ride_count"] = len(prev_activities)
-            prev["previous_week_hard_sessions"] = _hard_session_count(prev_activities)
+            prev_week_start = week_start - timedelta(weeks=1)
+            prev_threshold = _hard_power_threshold(activities, prev_week_start)
+            prev["previous_week_hard_sessions"] = _hard_session_count(
+                prev_activities, prev_threshold
+            )
             prev["previous_week_total_distance_km"] = round(sum(a.distance_m / 1000 for a in prev_activities), 1)
             power_values = [
                 value for value in (_activity_power_value(a) for a in prev_activities) if value is not None
@@ -276,11 +321,14 @@ def build_weekly_performance_gains(
             "week_start": week_start.isoformat(),
             "route_names": route_names,
             "ride_count": len(week_activities),
-            "total_improvement_watts": round(total_improvement, 2),
-            "avg_improvement_watts": round(total_improvement / len(week_gains), 2),
-            "peak_improvement_watts": round(
-                max(float(gain["improvement_watts"]) for gain in week_gains), 2
+            "metric": metric,
+            "metric_unit": "W" if metric == "normalized_power" else "kJ",
+            "total_improvement": round(total_improvement, 2),
+            "avg_improvement": round(total_improvement / max(1, len(week_gains)), 2),
+            "peak_improvement": round(
+                max((float(gain["improvement_value"]) for gain in week_gains), default=0), 2
             ),
+            "total_improvement_watts": round(total_improvement, 2) if metric == "normalized_power" else None,
             "total_distance_km": round(total_distance_km, 1),
             "total_elevation_m": round(total_elevation_m, 1),
             "avg_power_watts": round(avg_power, 1),
@@ -295,5 +343,5 @@ def build_weekly_performance_gains(
         row["training_summary"] = _build_training_summary(row)
         summaries.append(row)
 
-    summaries.sort(key=lambda row: row["total_improvement_watts"], reverse=True)
-    return summaries[:10]
+    summaries.sort(key=lambda row: row["week_start"])
+    return summaries
