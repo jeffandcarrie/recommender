@@ -12,6 +12,8 @@ class Settings(BaseSettings):
     strava_client_secret: str
     strava_refresh_token: str = ""
     data_dir: Path = Path.home() / ".strava_recommender"
+    public_base_url: str = "http://localhost:5173"
+    session_secret: str = ""
     cluster_epsilon_meters: float = 500.0
     cluster_distance_epsilon_m: float = 10_000.0
     cluster_elevation_epsilon_per_km: float = 10.0

@@ -40,6 +40,14 @@ class TestActivityStorage:
     def test_load_empty(self, tmp_data_dir):
         assert load_activities() == []
 
+    def test_user_data_is_isolated(self, tmp_data_dir):
+        save_activities([_make_activity(101)], user_id=1001)
+        save_activities([_make_activity(202)], user_id=2002)
+
+        assert [a.strava_id for a in load_activities(user_id=1001)] == [101]
+        assert [a.strava_id for a in load_activities(user_id=2002)] == [202]
+        assert load_activities() == []
+
 
 class TestRouteStorage:
     def test_save_and_load(self, tmp_data_dir):

@@ -91,9 +91,49 @@ export type Activity = {
 
 async function get<T>(url: string): Promise<T> {
   const res = await fetch(url);
-  if (!res.ok) throw new Error(`${url} → ${res.status}`);
+  if (!res.ok) throw new ApiError(`${url} → ${res.status}`, res.status);
   return res.json();
 }
+
+export class ApiError extends Error {
+  constructor(message: string, public readonly status: number) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+export type CurrentUser = { athlete_id: number };
+export type SyncStatus = {
+  status: "idle" | "running" | "completed" | "failed";
+  stage?: string;
+  current?: number | null;
+  total?: number | null;
+  message?: string;
+  latest_activity?: {
+    start_time: string;
+    distance_km: number;
+    average_speed_kmh: number;
+    average_watts: number | null;
+  };
+  error?: string;
+  activities?: number;
+  new_activities?: number;
+  routes?: number;
+  weather_failures?: number;
+  stream_failures?: number;
+  model_trained?: boolean;
+};
+
+async function post<T>(url: string): Promise<T | undefined> {
+  const res = await fetch(url, { method: "POST" });
+  if (!res.ok) throw new ApiError(`${url} → ${res.status}`, res.status);
+  return res.status === 204 ? undefined : res.json();
+}
+
+export const fetchMe = () => get<CurrentUser>("/api/me");
+export const fetchSyncStatus = () => get<SyncStatus>("/api/sync");
+export const startSync = () => post<{ status: string }>("/api/sync");
+export const logout = () => post<void>("/auth/logout");
 
 export const fetchTimeseries = (metric: Metric, bucket: Bucket) =>
   get<TimeseriesPoint[]>(

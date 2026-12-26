@@ -98,13 +98,15 @@ def _parse_hourly(data: dict, target_hour: int) -> dict:
     }
 
 
-def get_historical_weather(lat: float, lon: float, unix_timestamp: int) -> dict:
+def get_historical_weather(
+    lat: float, lon: float, unix_timestamp: int, *, user_id: int | None = None
+) -> dict:
     """Fetch historical weather for a given location and time. Uses cache."""
     dt = datetime.fromtimestamp(unix_timestamp, tz=timezone.utc)
     date_str = dt.strftime("%Y-%m-%d")
     key = _cache_key(lat, lon, date_str)
 
-    cache = load_weather_cache()
+    cache = load_weather_cache(user_id=user_id)
     if key in cache:
         return cache[key]
 
@@ -124,7 +126,7 @@ def get_historical_weather(lat: float, lon: float, unix_timestamp: int) -> dict:
     weather = _parse_hourly(response.json(), dt.hour)
 
     cache[key] = weather
-    save_weather_cache(cache)
+    save_weather_cache(cache, user_id=user_id)
 
     # Rate limit to be polite to the free API
     time.sleep(1.1)

@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 
 import { useEffect, useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CircleMarker,
   MapContainer,
@@ -27,6 +27,8 @@ import {
   GainMetric,
   Metric,
   Recommendation,
+  ApiError,
+  fetchMe,
   fetchActivities,
   fetchHeadwindScatter,
   fetchPerformanceGains,
@@ -34,6 +36,9 @@ import {
   fetchRoutes,
   fetchTimeseries,
   fetchWeeklyPerformanceGains,
+  fetchSyncStatus,
+  logout,
+  startSync,
 } from "./api";
 import {
   UnitSystem,
@@ -834,14 +839,68 @@ function UnitsToggle({
 
 export function App() {
   const [gainMetric, setGainMetric] = useState<GainMetric>("total_kj");
+  const queryClient = useQueryClient();
+  const userQuery = useQuery({
+    queryKey: ["me"],
+    queryFn: fetchMe,
+    retry: false,
+  });
+  const syncStatusQuery = useQuery({
+    queryKey: ["sync-status"],
+    queryFn: fetchSyncStatus,
+    enabled: Boolean(userQuery.data),
+    refetchInterval: (query) => query.state.data?.status === "running" ? 2000 : false,
+  });
+  const syncMutation = useMutation({
+    mutationFn: startSync,
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["sync-status"] }),
+  });
+  const logoutMutation = useMutation({
+    mutationFn: logout,
+    onSuccess: () => {
+      queryClient.clear();
+      window.location.assign("/");
+    },
+  });
   const [units, setUnits] = useState<UnitSystem>(() => {
     const stored = localStorage.getItem("units");
     return stored === "imperial" ? "imperial" : "metric";
   });
 
   useEffect(() => {
+    if (syncStatusQuery.data?.status === "completed") {
+      queryClient.invalidateQueries();
+    }
+  }, [queryClient, syncStatusQuery.data?.status]);
+
+  useEffect(() => {
     localStorage.setItem("units", units);
   }, [units]);
+
+  if (userQuery.isLoading) {
+    return <div className="app muted">Checking Strava sign-in…</div>;
+  }
+
+  if (!userQuery.data) {
+    const authError = new URLSearchParams(window.location.search).get("auth_error");
+    const message = userQuery.error instanceof ApiError && userQuery.error.status !== 401
+      ? userQuery.error.message
+      : authError
+        ? "Strava authorization was cancelled. Sign in to continue."
+        : null;
+    return (
+      <div className="app">
+        <div className="card">
+          <h1>Strava Recommender</h1>
+          <p className="muted">Sign in with Strava to view your private cycling data.</p>
+          {message && <p className="error">{message}</p>}
+          <a className="btn" href="/auth/strava/login">Continue with Strava</a>
+        </div>
+      </div>
+    );
+  }
+
+  const syncStatus = syncStatusQuery.data;
 
   return (
     <UnitsContext.Provider value={units}>
@@ -851,8 +910,65 @@ export function App() {
             <h1>Strava Recommender</h1>
             <div className="subtitle">Cycling performance dashboard</div>
           </div>
-          <UnitsToggle units={units} setUnits={setUnits} />
+          <div className="account-controls">
+            <span className="muted">Strava athlete {userQuery.data.athlete_id}</span>
+            <button
+              className="btn"
+              onClick={() => syncMutation.mutate()}
+              disabled={syncMutation.isPending || syncStatus?.status === "running"}
+            >
+              {syncStatus?.status === "running" ? "Syncing…" : "Sync Strava"}
+            </button>
+            <button
+              className="btn secondary-btn"
+              onClick={() => logoutMutation.mutate()}
+              disabled={logoutMutation.isPending}
+            >
+              Sign out
+            </button>
+            <UnitsToggle units={units} setUnits={setUnits} />
+          </div>
         </div>
+        {syncMutation.error && (
+          <div className="error card">{(syncMutation.error as Error).message}</div>
+        )}
+        {syncStatus?.status === "running" && (
+          <div className="card sync-progress">
+            <div className="muted">{syncStatus.message || "Syncing your Strava data…"}</div>
+            {syncStatus.current != null &&
+              syncStatus.total != null &&
+              syncStatus.total > 0 && (
+                <progress value={syncStatus.current} max={syncStatus.total} />
+              )}
+            {syncStatus.latest_activity && (
+              <div className="sync-latest muted">
+                Latest ride:{" "}
+                {new Date(syncStatus.latest_activity.start_time).toLocaleDateString()} ·{" "}
+                {km(syncStatus.latest_activity.distance_km, units).toFixed(1)}{" "}
+                {distUnit(units)} ·{" "}
+                {kmh(syncStatus.latest_activity.average_speed_kmh, units).toFixed(1)}{" "}
+                {speedUnit(units)}
+                {syncStatus.latest_activity.average_watts != null &&
+                  ` · ${syncStatus.latest_activity.average_watts.toFixed(0)} W`}
+              </div>
+            )}
+          </div>
+        )}
+        {syncStatus?.status === "failed" && (
+          <div className="card error">Strava sync failed: {syncStatus.error}</div>
+        )}
+        {syncStatus?.status === "completed" && (
+          <div className="card muted">
+            Synced {syncStatus.activities ?? 0} rides and {syncStatus.routes ?? 0} routes.
+            {syncStatus.weather_failures
+              ? ` Weather lookup failed for ${syncStatus.weather_failures} ride(s).`
+              : ""}
+            {syncStatus.stream_failures
+              ? ` Strava power data was unavailable for ${syncStatus.stream_failures} ride(s).`
+              : ""}
+            {!syncStatus.model_trained && " Not enough usable ride data to train recommendations yet."}
+          </div>
+        )}
         <SummaryCard />
         <PerformanceGainCard metric={gainMetric} />
         <WeeklyPerformanceGainCard metric={gainMetric} setMetric={setGainMetric} />

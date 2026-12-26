@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import GradientBoostingRegressor, RandomForestRegressor
+from sklearn.impute import SimpleImputer
 from sklearn.linear_model import Ridge
 from sklearn.model_selection import cross_val_score
 from sklearn.pipeline import Pipeline
@@ -15,9 +16,15 @@ from strava_recommender.storage import load_model, save_model
 
 def _build_pipeline(model_type: str, n_samples: int = 100) -> Pipeline:
     """Build an sklearn pipeline with preprocessing and a regressor."""
+    numeric_preprocessor = Pipeline(
+        [
+            ("imputer", SimpleImputer(strategy="median", keep_empty_features=True)),
+            ("scaler", StandardScaler()),
+        ]
+    )
     preprocessor = ColumnTransformer(
         transformers=[
-            ("num", StandardScaler(), FEATURE_COLUMNS),
+            ("num", numeric_preprocessor, FEATURE_COLUMNS),
         ]
     )
 
@@ -41,7 +48,9 @@ def _build_pipeline(model_type: str, n_samples: int = 100) -> Pipeline:
     return Pipeline([("preprocessor", preprocessor), ("regressor", regressor)])
 
 
-def train(df: pd.DataFrame, target: str = TARGET_SPEED) -> dict[str, Any]:
+def train(
+    df: pd.DataFrame, target: str = TARGET_SPEED, *, user_id: int | None = None
+) -> dict[str, Any]:
     """Train the model and return metrics + the fitted pipeline.
 
     Returns dict with keys: pipeline, r2, mae, rmse, cv_scores.
@@ -90,7 +99,7 @@ def train(df: pd.DataFrame, target: str = TARGET_SPEED) -> dict[str, Any]:
             importances[name] = float(coef)
 
     model_name = "model_power" if target != TARGET_SPEED else "model_speed"
-    save_model(pipeline, model_name)
+    save_model(pipeline, model_name, user_id=user_id)
 
     return {
         "pipeline": pipeline,
@@ -106,7 +115,9 @@ def train(df: pd.DataFrame, target: str = TARGET_SPEED) -> dict[str, Any]:
     }
 
 
-def predict(features: pd.DataFrame, model_name: str = "model_speed") -> np.ndarray:
+def predict(
+    features: pd.DataFrame, model_name: str = "model_speed", *, user_id: int | None = None
+) -> np.ndarray:
     """Load a saved model and predict on new features."""
-    pipeline = load_model(model_name)
+    pipeline = load_model(model_name, user_id=user_id)
     return pipeline.predict(features[FEATURE_COLUMNS])

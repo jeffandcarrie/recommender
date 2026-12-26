@@ -6,6 +6,8 @@ import pytest
 # Set env vars before any app imports
 os.environ.setdefault("STRAVA_CLIENT_ID", "12345")
 os.environ.setdefault("STRAVA_CLIENT_SECRET", "test_secret")
+os.environ.setdefault("SESSION_SECRET", "test-session-secret-for-cookie-signing")
+os.environ.setdefault("PUBLIC_BASE_URL", "http://localhost:5173")
 
 
 @pytest.fixture(autouse=True)

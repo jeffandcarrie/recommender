@@ -1,7 +1,9 @@
 import http.server
+import logging
 import threading
 import urllib.parse
 import webbrowser
+from collections.abc import Callable
 
 import httpx
 from rich.console import Console
@@ -14,6 +16,7 @@ from strava_recommender.models.activity import EnrichedActivity
 from strava_recommender.storage import load_tokens, save_tokens
 
 console = Console()
+logger = logging.getLogger(__name__)
 
 STRAVA_API = "https://www.strava.com/api/v3"
 STRAVA_TOKEN_URL = "https://www.strava.com/oauth/token"
@@ -37,23 +40,26 @@ def _refresh_tokens(refresh_token: str) -> dict:
     return response.json()
 
 
-def _get_access_token() -> str:
+def _get_access_token(user_id: int | None = None) -> str:
     """Get a valid access token, refreshing if needed."""
     settings = get_settings()
 
     # Try stored tokens first
-    tokens = load_tokens()
+    tokens = load_tokens(user_id=user_id)
     if tokens and tokens.get("refresh_token"):
         refreshed = _refresh_tokens(tokens["refresh_token"])
-        save_tokens({
-            "access_token": refreshed["access_token"],
-            "refresh_token": refreshed["refresh_token"],
-            "expires_at": refreshed["expires_at"],
-        })
+        save_tokens(
+            {
+                "access_token": refreshed["access_token"],
+                "refresh_token": refreshed["refresh_token"],
+                "expires_at": refreshed["expires_at"],
+            },
+            user_id=user_id,
+        )
         return refreshed["access_token"]
 
     # Fall back to refresh token from env
-    if settings.strava_refresh_token:
+    if user_id is None and settings.strava_refresh_token:
         refreshed = _refresh_tokens(settings.strava_refresh_token)
         save_tokens({
             "access_token": refreshed["access_token"],
@@ -65,6 +71,23 @@ def _get_access_token() -> str:
     raise RuntimeError(
         "No tokens found. Run 'strava-recommender auth' first to authorize with Strava."
     )
+
+
+def exchange_authorization_code(code: str) -> dict:
+    """Exchange a Strava OAuth authorization code for tokens and athlete identity."""
+    settings = get_settings()
+    response = httpx.post(
+        STRAVA_TOKEN_URL,
+        data={
+            "client_id": settings.strava_client_id,
+            "client_secret": settings.strava_client_secret,
+            "code": code,
+            "grant_type": "authorization_code",
+        },
+        timeout=30,
+    )
+    response.raise_for_status()
+    return response.json()
 
 
 def authorize() -> None:
@@ -109,18 +132,7 @@ def authorize() -> None:
         raise RuntimeError("Did not receive authorization code. Please try again.")
 
     # Exchange code for tokens
-    response = httpx.post(
-        STRAVA_TOKEN_URL,
-        data={
-            "client_id": settings.strava_client_id,
-            "client_secret": settings.strava_client_secret,
-            "code": code_holder["code"],
-            "grant_type": "authorization_code",
-        },
-        timeout=30,
-    )
-    response.raise_for_status()
-    token_data = response.json()
+    token_data = exchange_authorization_code(code_holder["code"])
 
     save_tokens({
         "access_token": token_data["access_token"],
@@ -153,11 +165,16 @@ def _fetch_activity_power_stream(activity_id: int, access_token: str) -> list[fl
     return [float(v) for v in series if v is not None]
 
 
-def fetch_cycling_activities() -> list[EnrichedActivity]:
+def fetch_cycling_activities(
+    user_id: int | None = None,
+    *,
+    on_activity: Callable[[int, EnrichedActivity], None] | None = None,
+    on_stream_failure: Callable[[int, int], None] | None = None,
+) -> list[EnrichedActivity]:
     """Fetch all cycling activities from Strava."""
     from datetime import datetime
 
-    access_token = _get_access_token()
+    access_token = _get_access_token(user_id)
     headers = {"Authorization": f"Bearer {access_token}"}
     activities: list[EnrichedActivity] = []
     page = 1
@@ -210,12 +227,27 @@ def fetch_cycling_activities() -> list[EnrichedActivity]:
                 bearing_deg=bearing,
             )
 
-            power_values = _fetch_activity_power_stream(activity.strava_id, access_token)
+            try:
+                power_values = _fetch_activity_power_stream(activity.strava_id, access_token)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code < 500:
+                    raise
+                if on_stream_failure:
+                    on_stream_failure(activity.strava_id, exc.response.status_code)
+                else:
+                    logger.warning(
+                        "Strava returned HTTP %s for activity %s power stream; continuing without it",
+                        exc.response.status_code,
+                        activity.strava_id,
+                    )
+                power_values = []
             if power_values:
                 activity.np_5m_watts = calculate_normalized_power(power_values, 5 * 60)
                 activity.np_20m_watts = calculate_normalized_power(power_values, 20 * 60)
 
             activities.append(activity)
+            if on_activity:
+                on_activity(len(activities), activity)
 
         page += 1
 

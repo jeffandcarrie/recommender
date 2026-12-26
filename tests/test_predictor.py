@@ -1,3 +1,5 @@
+import numpy as np
+
 from strava_recommender.clustering import cluster_activities
 from strava_recommender.feature_engineering import FEATURE_COLUMNS, build_feature_matrix
 from strava_recommender.predictor import train as train_model
@@ -25,6 +27,16 @@ class TestPredictor:
         # With our synthetic data that has a clear signal, R² should be > -1
         assert result["r2"] is not None
         assert result["r2"] > -1.0
+
+    def test_train_handles_missing_watts_feature(self, sample_activities, tmp_data_dir):
+        updated, routes = cluster_activities(sample_activities)
+        df = build_feature_matrix(updated, routes)
+        df["weighted_average_watts"] = np.nan
+
+        result = train_model(df)
+        predictions = result["pipeline"].predict(df[FEATURE_COLUMNS])
+
+        assert np.isfinite(predictions).all()
 
     def test_predict_returns_array(self, sample_activities):
         updated, routes = cluster_activities(sample_activities)

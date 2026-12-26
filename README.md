@@ -22,13 +22,33 @@ Create a `.env` file in the project root with your Strava credentials:
 ```env
 STRAVA_CLIENT_ID=12345
 STRAVA_CLIENT_SECRET=your_strava_client_secret
+PUBLIC_BASE_URL=http://localhost:5173
+SESSION_SECRET=replace-with-a-long-random-secret
 # Optional if you already have a refresh token you want to use:
 # STRAVA_REFRESH_TOKEN=your_refresh_token
 ```
 
-The app reads settings from `.env` automatically.
+Generate a session secret with `python -c 'import secrets; print(secrets.token_urlsafe(32))'`.
+For a public HTTPS URL, set `PUBLIC_BASE_URL` to that exact origin; the session cookie is
+automatically marked secure for HTTPS. Register the hostname portion with your Strava app as
+its Authorization Callback Domain. Keep the Strava client secret and session secret private.
 
-## First-time authorization
+## Web sign-in and multi-user mode
+
+The web app uses Strava OAuth to identify each athlete. On sign-in, a user authorizes access to
+their rides, and the app stores their tokens, activities, routes, model, and sync status under
+`DATA_DIR/users/<strava-athlete-id>` with owner-only directory permissions. The API only reads
+the current athlete's directory.
+Existing CLI data in the root of `DATA_DIR` is not automatically assigned to a web user; use
+**Sync Strava** to populate that athlete's isolated directory.
+
+Start the backend and UI as described below, open the UI, and select **Continue with Strava**.
+After signing in, use **Sync Strava** to import activities, enrich weather, cluster routes, and
+train that user's recommendation model. For local development, the Strava callback is proxied
+through Vite. When using ngrok, set `PUBLIC_BASE_URL` to the ngrok HTTPS origin and register
+that hostname in the Strava app settings.
+
+## CLI authorization (single-user workflow)
 
 Authenticate with Strava so the app can fetch your activities:
 
@@ -36,7 +56,9 @@ Authenticate with Strava so the app can fetch your activities:
 uv run strava-recommender auth
 ```
 
-This opens a browser for the Strava OAuth flow and saves the tokens in your local data directory.
+This opens a browser for the local CLI OAuth flow and saves tokens in the root data directory.
+CLI commands continue to use this single-user data directory; the multi-user web app uses the
+per-athlete directories described above.
 
 ## Run the sync
 

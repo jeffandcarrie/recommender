@@ -1,18 +1,42 @@
+import logging
 import math
+import secrets
+from datetime import datetime, timezone
 from pathlib import Path
+from threading import Lock
 from typing import Literal
+from urllib.parse import urlencode, urlsplit
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import (
+    BackgroundTasks,
+    Depends,
+    FastAPI,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+)
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.middleware.sessions import SessionMiddleware
 
 from strava_recommender.analysis import GainMetric, build_performance_gains, build_weekly_performance_gains
+from strava_recommender.config import get_settings
 from strava_recommender.geo import bearing_to_compass
 from strava_recommender.models.activity import EnrichedActivity
-from strava_recommender.storage import load_activities, load_routes
+from strava_recommender.storage import (
+    load_activities,
+    load_routes,
+    load_sync_status,
+    save_sync_status,
+    save_tokens,
+)
 from strava_recommender.weather_client import get_current_weather
+
+logger = logging.getLogger(__name__)
+STRAVA_AUTH_URL = "https://www.strava.com/oauth/authorize"
 
 
 Metric = Literal[
@@ -176,7 +200,37 @@ def _metric_value(a: EnrichedActivity, metric: Metric) -> float | None:
 
 
 def create_app() -> FastAPI:
+    settings = get_settings()
+    if len(settings.session_secret) < 32:
+        raise RuntimeError("SESSION_SECRET must be a random value of at least 32 characters")
+    public_url = settings.public_base_url.rstrip("/")
+    parsed_public_url = urlsplit(public_url)
+    if parsed_public_url.scheme not in {"http", "https"} or not parsed_public_url.netloc:
+        raise RuntimeError("PUBLIC_BASE_URL must be an absolute http:// or https:// URL")
+    if (
+        parsed_public_url.path not in {"", "/"}
+        or parsed_public_url.query
+        or parsed_public_url.fragment
+        or parsed_public_url.username
+        or parsed_public_url.password
+    ):
+        raise RuntimeError("PUBLIC_BASE_URL must contain only the app's origin")
+    if parsed_public_url.scheme != "https" and parsed_public_url.hostname not in {
+        "localhost",
+        "127.0.0.1",
+        "::1",
+    }:
+        raise RuntimeError("PUBLIC_BASE_URL must use HTTPS except for localhost development")
+
     app = FastAPI(title="Strava Recommender")
+    app.add_middleware(
+        SessionMiddleware,
+        secret_key=settings.session_secret,
+        session_cookie="strava_session",
+        max_age=14 * 24 * 60 * 60,
+        same_site="lax",
+        https_only=parsed_public_url.scheme == "https",
+    )
 
     # CORS for vite dev server (5173)
     app.add_middleware(
@@ -186,15 +240,202 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
+    active_syncs: set[int] = set()
+    sync_lock = Lock()
+
+    def authenticated_athlete(request: Request) -> int:
+        athlete_id = request.session.get("athlete_id")
+        if not isinstance(athlete_id, int) or athlete_id <= 0:
+            raise HTTPException(status_code=401, detail="Sign in with Strava to continue")
+        return athlete_id
+
+    @app.get("/auth/strava/login")
+    def strava_login(request: Request) -> RedirectResponse:
+        state = secrets.token_urlsafe(32)
+        request.session["strava_oauth_state"] = state
+        redirect_uri = f"{public_url}/auth/strava/callback"
+        query = urlencode(
+            {
+                "client_id": settings.strava_client_id,
+                "redirect_uri": redirect_uri,
+                "response_type": "code",
+                "approval_prompt": "auto",
+                "scope": "read,activity:read_all",
+                "state": state,
+            }
+        )
+        return RedirectResponse(f"{STRAVA_AUTH_URL}?{query}")
+
+    @app.get("/auth/strava/callback")
+    def strava_callback(
+        request: Request,
+        code: str | None = None,
+        state: str | None = None,
+        scope: str | None = None,
+        error: str | None = None,
+    ) -> RedirectResponse:
+        expected_state = request.session.pop("strava_oauth_state", None)
+        if not state or not expected_state or not secrets.compare_digest(state, expected_state):
+            raise HTTPException(status_code=400, detail="Invalid Strava OAuth state")
+        if error:
+            return RedirectResponse(f"{public_url}/?auth_error=denied")
+        if not code:
+            raise HTTPException(
+                status_code=400,
+                detail="Strava did not return an authorization code",
+            )
+
+        from strava_recommender.strava_client import exchange_authorization_code
+
+        token_data = exchange_authorization_code(code)
+        athlete = token_data.get("athlete")
+        athlete_id = athlete.get("id") if isinstance(athlete, dict) else None
+        refresh_token = token_data.get("refresh_token")
+        if not isinstance(athlete_id, int) or athlete_id <= 0 or not refresh_token:
+            raise HTTPException(
+                status_code=502,
+                detail="Strava authorization response did not include athlete identity and tokens",
+            )
+        scopes = set((scope or "").split(","))
+        if "activity:read_all" not in scopes:
+            raise HTTPException(
+                status_code=403,
+                detail="Authorize access to private activities to use the recommender",
+            )
+
+        save_tokens(
+            {
+                "refresh_token": refresh_token,
+                "expires_at": token_data.get("expires_at"),
+            },
+            user_id=athlete_id,
+        )
+        request.session.clear()
+        request.session["athlete_id"] = athlete_id
+        return RedirectResponse(public_url)
+
+    @app.post("/auth/logout", status_code=204)
+    def logout(request: Request) -> Response:
+        request.session.clear()
+        return Response(status_code=204)
+
+    @app.get("/api/me")
+    def get_current_user(
+        athlete_id: int = Depends(authenticated_athlete),
+    ) -> dict[str, int]:
+        return {"athlete_id": athlete_id}
+
+    def run_user_sync(athlete_id: int) -> None:
+        def report_progress(
+            stage: str,
+            current: int | None,
+            total: int | None,
+            message: str,
+            latest_activity: dict[str, str | float | None] | None,
+        ) -> None:
+            status = {
+                **load_sync_status(user_id=athlete_id),
+                "status": "running",
+                "stage": stage,
+                "current": current,
+                "total": total,
+                "message": message,
+            }
+            if latest_activity is not None:
+                status["latest_activity"] = latest_activity
+            save_sync_status(status, user_id=athlete_id)
+
+        try:
+            from strava_recommender.sync_service import sync_user_data
+
+            result = sync_user_data(athlete_id, progress=report_progress)
+        except Exception as exc:
+            logger.exception("Strava sync failed for athlete %s", athlete_id)
+            status = load_sync_status(user_id=athlete_id)
+            status.update(
+                {
+                    "status": "failed",
+                    "error": str(exc),
+                    "message": "Sync failed.",
+                    "completed_at": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+            save_sync_status(status, user_id=athlete_id)
+        else:
+            status = load_sync_status(user_id=athlete_id)
+            status.update(
+                {
+                    "status": "completed",
+                    "stage": "completed",
+                    "current": None,
+                    "total": None,
+                    "message": "Sync completed.",
+                    **result,
+                    "completed_at": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+            save_sync_status(status, user_id=athlete_id)
+        finally:
+            with sync_lock:
+                active_syncs.discard(athlete_id)
+
+    @app.post("/api/sync", status_code=202)
+    def start_sync(
+        background_tasks: BackgroundTasks,
+        athlete_id: int = Depends(authenticated_athlete),
+    ) -> dict[str, str]:
+        with sync_lock:
+            if athlete_id in active_syncs:
+                raise HTTPException(status_code=409, detail="A Strava sync is already running")
+            save_sync_status(
+                {
+                    "status": "running",
+                    "stage": "starting",
+                    "current": None,
+                    "total": None,
+                    "message": "Starting sync…",
+                    "started_at": datetime.now(timezone.utc).isoformat(),
+                },
+                user_id=athlete_id,
+            )
+            active_syncs.add(athlete_id)
+        background_tasks.add_task(run_user_sync, athlete_id)
+        return {"status": "running"}
+
+    @app.get("/api/sync")
+    def get_sync_status(
+        athlete_id: int = Depends(authenticated_athlete),
+    ) -> dict:
+        status = load_sync_status(user_id=athlete_id)
+        with sync_lock:
+            is_active = athlete_id in active_syncs
+        if status.get("status") == "running" and not is_active:
+            status.update(
+                {
+                    "status": "failed",
+                    "stage": "interrupted",
+                    "error": "The previous sync stopped before completing. Start another sync to retry.",
+                    "message": "Previous sync was interrupted.",
+                    "completed_at": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+            save_sync_status(status, user_id=athlete_id)
+        return status
+
     @app.get("/api/activities", response_model=list[ActivityOut])
-    def get_activities() -> list[ActivityOut]:
-        activities = load_activities()
+    def get_activities(
+        athlete_id: int = Depends(authenticated_athlete),
+    ) -> list[ActivityOut]:
+        activities = load_activities(user_id=athlete_id)
         activities.sort(key=lambda a: a.start_time)
         return [_to_out(a) for a in activities]
 
     @app.get("/api/routes", response_model=list[RouteOut])
-    def get_routes(with_weather: bool = False) -> list[RouteOut]:
-        routes = load_routes()
+    def get_routes(
+        with_weather: bool = False,
+        athlete_id: int = Depends(authenticated_athlete),
+    ) -> list[RouteOut]:
+        routes = load_routes(user_id=athlete_id)
         if not with_weather:
             return [RouteOut(**r.model_dump()) for r in routes]
 
@@ -233,8 +474,9 @@ def create_app() -> FastAPI:
     def get_timeseries(
         metric: Metric = Query("average_watts"),
         bucket: Literal["month", "week"] = Query("month"),
+        athlete_id: int = Depends(authenticated_athlete),
     ) -> list[TimeseriesPoint]:
-        activities = load_activities()
+        activities = load_activities(user_id=athlete_id)
         buckets: dict[str, list[float]] = {}
         for a in activities:
             value = _metric_value(a, metric)
@@ -258,9 +500,11 @@ def create_app() -> FastAPI:
         ]
 
     @app.get("/api/stats/headwind-scatter", response_model=list[HeadwindPoint])
-    def get_headwind_scatter() -> list[HeadwindPoint]:
+    def get_headwind_scatter(
+        athlete_id: int = Depends(authenticated_athlete),
+    ) -> list[HeadwindPoint]:
         points: list[HeadwindPoint] = []
-        for a in load_activities():
+        for a in load_activities(user_id=athlete_id):
             hw = _headwind(a)
             if hw is None:
                 continue
@@ -276,16 +520,22 @@ def create_app() -> FastAPI:
         return points
 
     @app.get("/api/stats/performance-gains", response_model=list[PerformanceGain])
-    def get_performance_gains(metric: GainMetric = "total_kj") -> list[PerformanceGain]:
-        activities = load_activities()
-        routes = load_routes()
+    def get_performance_gains(
+        metric: GainMetric = "total_kj",
+        athlete_id: int = Depends(authenticated_athlete),
+    ) -> list[PerformanceGain]:
+        activities = load_activities(user_id=athlete_id)
+        routes = load_routes(user_id=athlete_id)
         rows = build_performance_gains(activities, routes, metric=metric)
         return [PerformanceGain(**row) for row in rows]
 
     @app.get("/api/stats/weekly-performance-gains", response_model=list[WeeklyPerformanceGain])
-    def get_weekly_performance_gains(metric: GainMetric = "total_kj") -> list[WeeklyPerformanceGain]:
-        activities = load_activities()
-        routes = load_routes()
+    def get_weekly_performance_gains(
+        metric: GainMetric = "total_kj",
+        athlete_id: int = Depends(authenticated_athlete),
+    ) -> list[WeeklyPerformanceGain]:
+        activities = load_activities(user_id=athlete_id)
+        routes = load_routes(user_id=athlete_id)
         rows = build_weekly_performance_gains(activities, routes, metric=metric)
         return [WeeklyPerformanceGain(**row) for row in rows]
 
@@ -293,13 +543,24 @@ def create_app() -> FastAPI:
     def get_recommend(
         top_n: int = 3,
         time_available_minutes: float | None = None,
+        athlete_id: int = Depends(authenticated_athlete),
     ) -> list[dict]:
         try:
             from strava_recommender.recommender import recommend
         except Exception as e:
             raise HTTPException(status_code=500, detail=str(e))
 
-        results = recommend(top_n=top_n, time_available_minutes=time_available_minutes)
+        try:
+            results = recommend(
+                top_n=top_n,
+                time_available_minutes=time_available_minutes,
+                user_id=athlete_id,
+            )
+        except FileNotFoundError as e:
+            raise HTTPException(
+                status_code=409,
+                detail="No trained recommendation model yet. Sync your Strava activities first.",
+            ) from e
         out = []
         for r in results:
             route = r["route"]

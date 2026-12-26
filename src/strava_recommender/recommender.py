@@ -12,7 +12,12 @@ from strava_recommender.weather_client import get_current_weather
 console = Console()
 
 
-def recommend(top_n: int = 3, time_available_minutes: float | None = None) -> list[dict]:
+def recommend(
+    top_n: int = 3,
+    time_available_minutes: float | None = None,
+    *,
+    user_id: int | None = None,
+) -> list[dict]:
     """Recommend the best routes based on current weather conditions.
 
     Args:
@@ -21,15 +26,15 @@ def recommend(top_n: int = 3, time_available_minutes: float | None = None) -> li
 
     Returns a list of dicts with route info, predicted speed, weather, and estimated time.
     """
-    routes = load_routes()
+    routes = load_routes(user_id=user_id)
     if not routes:
         console.print("[red]No routes found. Run 'sync' and 'cluster' first.[/red]")
         return []
 
-    pipeline = load_model("model_speed")
+    pipeline = load_model("model_speed", user_id=user_id)
 
     # Build a lookup of route_id -> activities for matching
-    all_activities = load_activities()
+    all_activities = load_activities(user_id=user_id)
     activities_by_route: dict[int, list] = {}
     for a in all_activities:
         if a.route_id is not None:
@@ -127,20 +132,20 @@ def recommend(top_n: int = 3, time_available_minutes: float | None = None) -> li
     return results[:top_n]
 
 
-def hindsight(top_n: int = 10) -> list[dict]:
+def hindsight(top_n: int = 10, *, user_id: int | None = None) -> list[dict]:
     """Analyse past rides and find the worst route choices.
 
     For each activity, predicts speed on every route using that day's actual
     weather, then compares the chosen route to the best alternative. Returns
     the rides with the biggest speed gap (i.e. worst choices), sorted by gap.
     """
-    routes = load_routes()
+    routes = load_routes(user_id=user_id)
     if not routes:
         console.print("[red]No routes found. Run 'cluster' first.[/red]")
         return []
 
-    pipeline = load_model("model_speed")
-    all_activities = load_activities()
+    pipeline = load_model("model_speed", user_id=user_id)
+    all_activities = load_activities(user_id=user_id)
 
     # Only analyse activities that have route, weather, and power data
     candidates = [
