@@ -1,9 +1,9 @@
 {
   "status": "running",
-  "stage": "fetching",
-  "current": 633,
-  "total": null,
-  "message": "Fetched 633 rides so far\u2026",
+  "stage": "enriching_weather",
+  "current": 331,
+  "total": 779,
+  "message": "Enriching weather for ride 331 of 779\u2026",
   "started_at": "2026-12-26T23:05:24.362077+00:00",
   "latest_activity": {
     "start_time": "2026-12-19T15:01:42+00:00",

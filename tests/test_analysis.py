@@ -9,6 +9,27 @@ from strava_recommender.models.activity import EnrichedActivity
 
 
 class TestPerformanceGains:
+    def test_weekly_rollup_counts_indoor_rides_without_route(self):
+        indoor_activity = EnrichedActivity(
+            strava_id=99,
+            distance_m=18000,
+            elevation_gain_m=0,
+            average_speed_mps=5.0,
+            average_watts=180,
+            start_time=datetime(2024, 1, 2, tzinfo=timezone.utc),
+            elapsed_seconds=3600,
+            moving_seconds=3500,
+            indoor=True,
+        )
+
+        weeks = build_weekly_performance_gains([indoor_activity])
+
+        assert len(weeks) == 1
+        assert weeks[0]["ride_count"] == 1
+        assert weeks[0]["total_distance_km"] == 18.0
+        assert weeks[0]["avg_power_watts"] == 180.0
+        assert weeks[0]["route_names"] == []
+
     def test_calculate_normalized_power(self):
         np_value = calculate_normalized_power([100] * 300, 5 * 60)
         assert np_value == 100.0

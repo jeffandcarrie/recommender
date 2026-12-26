@@ -41,6 +41,28 @@ class TestClustering:
         assert len(routes) == 0
         assert updated[0].route_id is None
 
+    def test_indoor_activities_are_not_assigned_to_routes(self):
+        outdoor_activities = [
+            _make_activity(0, 51.500, -0.100, bearing=90.0),
+            _make_activity(1, 51.500, -0.100, bearing=92.0),
+        ]
+        indoor_activity = EnrichedActivity(
+            strava_id=2,
+            distance_m=18000.0,
+            elevation_gain_m=0.0,
+            average_speed_mps=5.0,
+            start_time=datetime(2024, 6, 1, 10, 0, tzinfo=timezone.utc),
+            elapsed_seconds=3600,
+            moving_seconds=3500,
+            indoor=True,
+        )
+
+        updated, routes = cluster_activities(outdoor_activities + [indoor_activity])
+
+        assert len(routes) == 1
+        assert routes[0].activity_count == 2
+        assert next(activity for activity in updated if activity.indoor).route_id is None
+
     def test_same_location_different_bearing_separate_clusters(self):
         """Activities from the same start but different directions should separate."""
         activities = [

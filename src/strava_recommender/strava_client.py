@@ -194,27 +194,45 @@ def fetch_cycling_activities(
             break
 
         for act in data:
-            if act.get("type") != "Ride":
+            activity_type = act.get("type")
+            sport_type = act.get("sport_type")
+            if (
+                activity_type not in {"Ride", "VirtualRide"}
+                and sport_type not in {"Ride", "VirtualRide"}
+            ):
                 continue
 
             start_latlng = act.get("start_latlng")
-            if not start_latlng or len(start_latlng) < 2:
-                continue
+            start_lat = None
+            start_lon = None
+            if (
+                start_latlng
+                and len(start_latlng) >= 2
+                and start_latlng[0] is not None
+                and start_latlng[1] is not None
+            ):
+                start_lat = start_latlng[0]
+                start_lon = start_latlng[1]
 
             bearing = None
             summary_polyline = (act.get("map") or {}).get("summary_polyline")
-            if summary_polyline:
+            if summary_polyline and start_lat is not None and start_lon is not None:
                 points = decode_polyline(summary_polyline)
-                bearing = farthest_point_bearing(start_latlng[0], start_latlng[1], points)
+                bearing = farthest_point_bearing(start_lat, start_lon, points)
 
             distance = act.get("distance", 0.0)
             elevation = act.get("total_elevation_gain", 0.0)
             elev_per_km = (elevation / (distance / 1000)) if distance > 0 else 0.0
+            is_indoor = bool(
+                act.get("trainer")
+                or sport_type == "VirtualRide"
+                or activity_type == "VirtualRide"
+            )
 
             activity = EnrichedActivity(
                 strava_id=act["id"],
-                start_lat=start_latlng[0],
-                start_lon=start_latlng[1],
+                start_lat=start_lat,
+                start_lon=start_lon,
                 distance_m=distance,
                 elevation_gain_m=elevation,
                 elevation_per_km=elev_per_km,
@@ -225,6 +243,7 @@ def fetch_cycling_activities(
                 elapsed_seconds=act.get("elapsed_time", 0),
                 moving_seconds=act.get("moving_time", 0),
                 bearing_deg=bearing,
+                indoor=is_indoor,
             )
 
             try:

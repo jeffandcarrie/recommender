@@ -5,8 +5,8 @@ from pydantic import BaseModel
 
 class EnrichedActivity(BaseModel):
     strava_id: int
-    start_lat: float
-    start_lon: float
+    start_lat: float | None = None
+    start_lon: float | None = None
     distance_m: float
     elevation_gain_m: float
     elevation_per_km: float = 0.0
@@ -18,6 +18,7 @@ class EnrichedActivity(BaseModel):
     start_time: datetime
     elapsed_seconds: int
     moving_seconds: int
+    indoor: bool = False
     # Weather at activity start
     temp_c: float = 0.0
     humidity_pct: float = 0.0

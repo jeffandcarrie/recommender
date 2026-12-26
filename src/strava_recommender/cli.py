@@ -33,10 +33,20 @@ def sync() -> None:
     existing_ids = {a.strava_id for a in existing}
     # Keep existing enriched activities, only add new ones
     to_enrich = [a for a in new_activities if a.strava_id not in existing_ids]
+    weather_targets = [
+        activity
+        for activity in to_enrich
+        if not activity.indoor
+        and activity.start_lat is not None
+        and activity.start_lon is not None
+    ]
 
-    console.print(f"[bold]{len(to_enrich)}[/bold] new activities to enrich with weather data.")
+    console.print(
+        f"[bold]{len(to_enrich)}[/bold] new activities; "
+        f"enriching weather for {len(weather_targets)}."
+    )
 
-    for i, activity in enumerate(to_enrich, 1):
+    for i, activity in enumerate(weather_targets, 1):
         console.print(
             f"  [{i}/{len(to_enrich)}] Enriching activity {activity.strava_id} "
             f"({activity.start_time.strftime('%Y-%m-%d')})...",

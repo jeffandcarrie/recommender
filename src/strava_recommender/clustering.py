@@ -116,9 +116,16 @@ def cluster_activities(
 
     settings = get_settings()
 
-    # Split into activities with and without bearing data
-    with_bearing = [a for a in activities if a.bearing_deg is not None]
-    without_bearing = [a for a in activities if a.bearing_deg is None]
+    # Keep indoor and GPS-less activities for statistics, but not route clustering.
+    route_activities = [
+        activity
+        for activity in activities
+        if not activity.indoor
+        and activity.start_lat is not None
+        and activity.start_lon is not None
+    ]
+    with_bearing = [a for a in route_activities if a.bearing_deg is not None]
+    without_bearing = [a for a in route_activities if a.bearing_deg is None]
 
     labels_map: dict[int, int | None] = {}  # index in original list -> route_id
     next_route_id = 0

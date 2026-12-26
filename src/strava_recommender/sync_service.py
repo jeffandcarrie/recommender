@@ -100,8 +100,19 @@ def sync_user_data(
         activity for activity in new_activities if activity.strava_id not in existing_ids
     ]
     weather_targets = [
-        activity for activity in existing if not activity.weather_condition
-    ] + to_enrich
+        activity
+        for activity in existing
+        if not activity.weather_condition
+        and not activity.indoor
+        and activity.start_lat is not None
+        and activity.start_lon is not None
+    ] + [
+        activity
+        for activity in to_enrich
+        if not activity.indoor
+        and activity.start_lat is not None
+        and activity.start_lon is not None
+    ]
 
     weather_failures = 0
     if existing:

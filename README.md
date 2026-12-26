@@ -44,9 +44,11 @@ Existing CLI data in the root of `DATA_DIR` is not automatically assigned to a w
 
 Start the backend and UI as described below, open the UI, and select **Continue with Strava**.
 After signing in, use **Sync Strava** to import activities, enrich weather, cluster routes, and
-train that user's recommendation model. For local development, the Strava callback is proxied
-through Vite. When using ngrok, set `PUBLIC_BASE_URL` to the ngrok HTTPS origin and register
-that hostname in the Strava app settings.
+train that user's recommendation model. The first web sync skips historical weather lookups to
+speed up import; later syncs backfill weather for eligible rides. Virtual and GPS-less rides are
+kept in weekly training totals but are not weather-enriched or clustered into routes. For local
+development, the Strava callback is proxied through Vite. When using ngrok, set `PUBLIC_BASE_URL`
+to the ngrok HTTPS origin and register that hostname in the Strava app settings.
 
 ## CLI authorization (single-user workflow)
 
@@ -70,9 +72,10 @@ uv run strava-recommender sync
 
 This command:
 
-- fetches recent Strava rides
-- filters to cycling activities
-- enriches each activity with weather data
+- fetches cycling activities from Strava
+- keeps virtual and GPS-less rides for weekly activity totals
+- enriches geolocated outdoor rides with weather data
+- clusters only geolocated outdoor rides into route patterns
 - stores the results locally
 
 ## Useful follow-up commands
