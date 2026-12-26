@@ -1,14 +1,9 @@
 {
+  "activity_history_scan_complete": true,
   "status": "running",
-  "stage": "enriching_weather",
-  "current": 331,
-  "total": 779,
-  "message": "Enriching weather for ride 331 of 779\u2026",
-  "started_at": "2026-12-26T23:05:24.362077+00:00",
-  "latest_activity": {
-    "start_time": "2026-12-19T15:01:42+00:00",
-    "distance_km": 62.7498,
-    "average_speed_kmh": 29.1708,
-    "average_watts": 177.8
-  }
+  "stage": "clustering",
+  "current": null,
+  "total": null,
+  "message": "Finding routes in 1687 rides\u2026",
+  "started_at": "2026-12-26T23:41:00.010487+00:00"
 }

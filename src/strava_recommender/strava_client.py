@@ -4,6 +4,7 @@ import threading
 import urllib.parse
 import webbrowser
 from collections.abc import Callable
+from datetime import timezone
 
 import httpx
 from rich.console import Console
@@ -168,23 +169,41 @@ def _fetch_activity_power_stream(activity_id: int, access_token: str) -> list[fl
 def fetch_cycling_activities(
     user_id: int | None = None,
     *,
+    existing_activities: list[EnrichedActivity] | None = None,
+    full_history_scan: bool = False,
     on_activity: Callable[[int, EnrichedActivity], None] | None = None,
     on_stream_failure: Callable[[int, int], None] | None = None,
 ) -> list[EnrichedActivity]:
-    """Fetch all cycling activities from Strava."""
+    """Fetch new cycling activities, using an overlapping full-history fetch when requested."""
     from datetime import datetime
 
     access_token = _get_access_token(user_id)
     headers = {"Authorization": f"Bearer {access_token}"}
     activities: list[EnrichedActivity] = []
+    existing_activities = existing_activities or []
+    existing_ids = {activity.strava_id for activity in existing_activities}
+    latest_existing = max(
+        (activity.start_time for activity in existing_activities),
+        default=None,
+    )
+    if latest_existing is not None and not full_history_scan:
+        if latest_existing.tzinfo is None:
+            latest_existing = latest_existing.replace(tzinfo=timezone.utc)
+        after = int(latest_existing.timestamp()) - 7 * 24 * 60 * 60
+    else:
+        after = None
+
     page = 1
     per_page = 100
 
     while True:
+        params = {"page": page, "per_page": per_page}
+        if after is not None:
+            params["after"] = after
         response = httpx.get(
             f"{STRAVA_API}/athlete/activities",
             headers=headers,
-            params={"page": page, "per_page": per_page},
+            params=params,
             timeout=30,
         )
         response.raise_for_status()
@@ -194,6 +213,9 @@ def fetch_cycling_activities(
             break
 
         for act in data:
+            if act.get("id") in existing_ids:
+                continue
+
             activity_type = act.get("type")
             sport_type = act.get("sport_type")
             if (

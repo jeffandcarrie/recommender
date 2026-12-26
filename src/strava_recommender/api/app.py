@@ -387,8 +387,12 @@ def create_app() -> FastAPI:
         with sync_lock:
             if athlete_id in active_syncs:
                 raise HTTPException(status_code=409, detail="A Strava sync is already running")
+            history_scan_complete = load_sync_status(user_id=athlete_id).get(
+                "activity_history_scan_complete", False
+            )
             save_sync_status(
                 {
+                    "activity_history_scan_complete": history_scan_complete,
                     "status": "running",
                     "stage": "starting",
                     "current": None,

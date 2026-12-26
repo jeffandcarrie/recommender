@@ -8,6 +8,7 @@ from strava_recommender.api.app import create_app
 from strava_recommender.config import get_settings
 from strava_recommender.models.activity import EnrichedActivity
 from strava_recommender.storage import (
+    load_sync_status,
     load_tokens,
     save_activities,
     save_sync_status,
@@ -99,6 +100,36 @@ def test_stale_sync_status_is_marked_interrupted(tmp_data_dir, monkeypatch):
 
     assert response.json()["status"] == "failed"
     assert response.json()["stage"] == "interrupted"
+
+
+def test_start_sync_preserves_history_scan_marker(tmp_data_dir, monkeypatch):
+    from strava_recommender import sync_service
+
+    client = TestClient(create_app())
+    _sign_in(client, monkeypatch, athlete_id=1001)
+    save_sync_status({"activity_history_scan_complete": True}, user_id=1001)
+    observed_markers = []
+
+    def fake_sync(user_id, progress=None):
+        observed_markers.append(
+            load_sync_status(user_id=user_id).get("activity_history_scan_complete")
+        )
+        return {
+            "activities": 0,
+            "new_activities": 0,
+            "routes": 0,
+            "weather_failures": 0,
+            "stream_failures": 0,
+            "model_trained": False,
+        }
+
+    monkeypatch.setattr(sync_service, "sync_user_data", fake_sync)
+
+    response = client.post("/api/sync")
+
+    assert response.status_code == 202
+    assert observed_markers == [True]
+    assert load_sync_status(user_id=1001)["activity_history_scan_complete"] is True
 
 
 def test_strava_oauth_rejects_invalid_state(monkeypatch):

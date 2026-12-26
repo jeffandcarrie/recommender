@@ -24,13 +24,16 @@ def sync() -> None:
     from strava_recommender.storage import load_activities, save_activities
     from strava_recommender.weather_client import get_historical_weather
 
-    console.print("Fetching cycling activities from Strava...")
-    new_activities = fetch_cycling_activities()
-    console.print(f"Found [bold]{len(new_activities)}[/bold] cycling activities.")
-
-    # Merge with existing (avoid duplicates by strava_id)
     existing = load_activities()
     existing_ids = {a.strava_id for a in existing}
+    console.print("Checking Strava for new cycling activities...")
+    new_activities = fetch_cycling_activities(
+        existing_activities=existing,
+        full_history_scan=True,
+    )
+    console.print(f"Found [bold]{len(new_activities)}[/bold] new cycling activities.")
+
+    # Merge with existing (avoid duplicates by strava_id)
     # Keep existing enriched activities, only add new ones
     to_enrich = [a for a in new_activities if a.strava_id not in existing_ids]
     weather_targets = [

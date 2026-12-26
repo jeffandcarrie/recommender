@@ -82,3 +82,75 @@ def test_virtual_ride_without_gps_is_imported_as_indoor(monkeypatch):
     assert activities[0].indoor is True
     assert activities[0].start_lat is None
     assert activities[0].start_lon is None
+
+
+def test_resync_requests_since_latest_activity_and_skips_known_power_streams(monkeypatch):
+    from datetime import datetime, timezone
+
+    from strava_recommender.models.activity import EnrichedActivity
+
+    existing_activity = EnrichedActivity(
+        strava_id=1234,
+        start_lat=42.0,
+        start_lon=-71.0,
+        distance_m=12000.0,
+        elevation_gain_m=50.0,
+        average_speed_mps=5.0,
+        start_time=datetime(2024, 6, 1, 10, 0, tzinfo=timezone.utc),
+        elapsed_seconds=2400,
+        moving_seconds=2300,
+    )
+    existing_data = {
+        "id": 1234,
+        "type": "Ride",
+        "start_latlng": [42.0, -71.0],
+        "distance": 12000.0,
+        "total_elevation_gain": 50.0,
+        "average_speed": 5.0,
+        "start_date": "2024-06-01T10:00:00Z",
+        "elapsed_time": 2400,
+        "moving_time": 2300,
+    }
+    new_data = {
+        **existing_data,
+        "id": 5678,
+        "start_date": "2024-06-02T10:00:00Z",
+    }
+    request = httpx.Request("GET", "https://www.strava.com/api/v3/athlete/activities")
+    request_params = []
+    stream_ids = []
+
+    monkeypatch.setattr(strava_client, "_get_access_token", lambda user_id: "access-token")
+
+    def get_activities(url, *, params, **kwargs):
+        request_params.append(params)
+        body = [existing_data, new_data] if params["page"] == 1 else []
+        return httpx.Response(200, json=body, request=request)
+
+    monkeypatch.setattr(strava_client.httpx, "get", get_activities)
+    monkeypatch.setattr(
+        strava_client,
+        "_fetch_activity_power_stream",
+        lambda activity_id, access_token: stream_ids.append(activity_id) or [],
+    )
+
+    activities = strava_client.fetch_cycling_activities(
+        user_id=1234,
+        existing_activities=[existing_activity],
+    )
+
+    expected_after = int(existing_activity.start_time.timestamp()) - 7 * 24 * 60 * 60
+    assert request_params[0]["after"] == expected_after
+    assert [activity.strava_id for activity in activities] == [5678]
+    assert stream_ids == [5678]
+
+    request_params.clear()
+    stream_ids.clear()
+    strava_client.fetch_cycling_activities(
+        user_id=1234,
+        existing_activities=[existing_activity],
+        full_history_scan=True,
+    )
+
+    assert "after" not in request_params[0]
+    assert stream_ids == [5678]

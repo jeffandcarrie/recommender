@@ -40,18 +40,10 @@ def test_first_sync_skips_weather_enrichment(tmp_data_dir, sample_activities, mo
         for stage, message in progress_events
     )
 
-    monkeypatch.setattr(
-        sync_service,
-        "get_historical_weather",
-        lambda lat, lon, timestamp, user_id: {
-            "temp_c": 18.0,
-            "weather_condition": "Clear",
-        },
-    )
     later_result = sync_user_data(user_id=9003)
 
     assert later_result["new_activities"] == 0
-    assert load_activities(user_id=9003)[0].weather_condition == "Clear"
+    assert load_activities(user_id=9003)[0].weather_condition == ""
 
 
 def test_sync_processes_and_saves_only_for_target_user(
@@ -63,7 +55,15 @@ def test_sync_processes_and_saves_only_for_target_user(
     weather_calls = []
     save_activities(sample_activities[:1], user_id=9001)
 
-    def fetch_activities(user_id, *, on_activity=None, on_stream_failure=None):
+    def fetch_activities(
+        user_id,
+        *,
+        existing_activities=None,
+        full_history_scan=False,
+        on_activity=None,
+        on_stream_failure=None,
+    ):
+        assert full_history_scan is True
         if on_activity:
             on_activity(len(sample_activities), sample_activities[-1])
         if on_stream_failure:
