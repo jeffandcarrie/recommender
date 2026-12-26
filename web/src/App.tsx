@@ -675,10 +675,14 @@ function RoutesMap({
   routes,
   hoveredId,
   onHover,
+  selectedId,
+  onSelect,
 }: {
   routes: ClusteredRoute[];
   hoveredId: number | null;
   onHover: (id: number | null) => void;
+  selectedId: number | null;
+  onSelect: (id: number) => void;
 }) {
   return (
     <MapContainer
@@ -693,7 +697,7 @@ function RoutesMap({
         maxZoom={19}
       />
       {routes.map((r) => {
-        const isHovered = hoveredId === r.route_id;
+        const isHovered = hoveredId === r.route_id || selectedId === r.route_id;
         const radius = 5 + Math.min(10, Math.log2(r.activity_count + 1) * 2);
         const tail = windTailLatLng(r);
         return (
@@ -710,10 +714,11 @@ function RoutesMap({
             eventHandlers={{
               mouseover: () => onHover(r.route_id),
               mouseout: () => onHover(null),
+              click: () => onSelect(r.route_id),
             }}
           >
             <LeafletTooltip direction="top" offset={[0, -radius]}>
-              {r.label || `Route ${r.route_id}`}
+              {r.label || `Route ${r.route_id}`} · click to view rides
               {r.weather && (
                 <>
                   {" — "}
@@ -739,11 +744,17 @@ function RoutesMap({
 function RoutesCard() {
   const units = useUnits();
   const [hoveredId, setHoveredId] = useState<number | null>(null);
+  const [selectedRouteId, setSelectedRouteId] = useState<number | null>(null);
   const { data, isLoading, error } = useQuery({
     queryKey: ["routes", "with-weather"],
     queryFn: () => fetchRoutes(true),
     staleTime: 5 * 60 * 1000,
   });
+  const {
+    data: activities,
+    isLoading: activitiesLoading,
+    error: activitiesError,
+  } = useQuery({ queryKey: ["activities"], queryFn: fetchActivities });
 
   const sorted = data
     ? [...data].sort((a, b) => b.activity_count - a.activity_count)
@@ -760,51 +771,116 @@ function RoutesCard() {
       {error && <div className="error">{(error as Error).message}</div>}
       {sorted.length > 0 && (
         <>
-          <RoutesMap routes={sorted} hoveredId={hoveredId} onHover={setHoveredId} />
+          <RoutesMap
+            routes={sorted}
+            hoveredId={hoveredId}
+            onHover={setHoveredId}
+            selectedId={selectedRouteId}
+            onSelect={(id) => setSelectedRouteId((current) => current === id ? null : id)}
+          />
           <div className="routes-list">
-            {sorted.map((r) => (
-              <div
-                key={r.route_id}
-                className={`route-row${hoveredId === r.route_id ? " hovered" : ""}`}
-                onMouseEnter={() => setHoveredId(r.route_id)}
-                onMouseLeave={() => setHoveredId(null)}
-              >
-                <div className="route-row-head">
-                  <span className="route-row-title">
-                    {r.label || `Route ${r.route_id}`}
-                    {r.location_name && (
-                      <span className="muted"> — {r.location_name}</span>
-                    )}
-                  </span>
-                  <span className="muted" style={{ fontSize: 12 }}>
-                    {r.activity_count} ride{r.activity_count === 1 ? "" : "s"} ·{" "}
-                    {km(r.avg_distance_m / 1000, units).toFixed(1)} {distUnit(units)}
-                  </span>
-                </div>
-                {r.weather ? (
-                  <div className="route-row-weather">
-                    <span>
-                      {r.weather.weather_condition || "—"}{" "}
-                      {c(r.weather.temp_c, units).toFixed(0)}
-                      {tempUnit(units)}
+            {sorted.map((r) => {
+              const isSelected = selectedRouteId === r.route_id;
+              const routeActivities = (activities ?? [])
+                .filter((activity) => activity.route_id === r.route_id)
+                .sort(
+                  (a, b) =>
+                    new Date(b.start_time).getTime() - new Date(a.start_time).getTime(),
+                );
+
+              return (
+                <div
+                  key={r.route_id}
+                  className={`route-row${hoveredId === r.route_id || isSelected ? " hovered" : ""}`}
+                  onMouseEnter={() => setHoveredId(r.route_id)}
+                  onMouseLeave={() => setHoveredId(null)}
+                >
+                  <div className="route-row-head">
+                    <button
+                      className="route-select-button"
+                      type="button"
+                      aria-expanded={isSelected}
+                      aria-controls={`route-activities-${r.route_id}`}
+                      onClick={() =>
+                        setSelectedRouteId((current) =>
+                          current === r.route_id ? null : r.route_id,
+                        )
+                      }
+                    >
+                      {r.label || `Route ${r.route_id}`}
+                      {r.location_name && (
+                        <span className="muted"> — {r.location_name}</span>
+                      )}
+                    </button>
+                    <span className="muted" style={{ fontSize: 12 }}>
+                      {r.activity_count} ride{r.activity_count === 1 ? "" : "s"} ·{" "}
+                      {km(r.avg_distance_m / 1000, units).toFixed(1)} {distUnit(units)}
                     </span>
-                    <span>
-                      wind {mps(r.weather.wind_speed_mps, units).toFixed(1)}{" "}
-                      {windUnit(units)} from {compassFromDeg(r.weather.wind_deg)}
-                    </span>
-                    {r.weather.direction && (
+                  </div>
+                  {r.weather ? (
+                    <div className="route-row-weather">
                       <span>
-                        ride heads {r.weather.direction} ({windLabel(r.weather.wind_alignment)})
+                        {r.weather.weather_condition || "—"}{" "}
+                        {c(r.weather.temp_c, units).toFixed(0)}
+                        {tempUnit(units)}
                       </span>
-                    )}
-                  </div>
-                ) : (
-                  <div className="muted" style={{ fontSize: 12 }}>
-                    Weather unavailable
-                  </div>
-                )}
-              </div>
-            ))}
+                      <span>
+                        wind {mps(r.weather.wind_speed_mps, units).toFixed(1)}{" "}
+                        {windUnit(units)} from {compassFromDeg(r.weather.wind_deg)}
+                      </span>
+                      {r.weather.direction && (
+                        <span>
+                          ride heads {r.weather.direction} ({windLabel(r.weather.wind_alignment)})
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="muted" style={{ fontSize: 12 }}>
+                      Weather unavailable
+                    </div>
+                  )}
+                  {isSelected && (
+                    <div className="route-activities" id={`route-activities-${r.route_id}`}>
+                      {activitiesLoading && <div className="muted">Loading rides…</div>}
+                      {activitiesError && (
+                        <div className="error">{(activitiesError as Error).message}</div>
+                      )}
+                      {!activitiesLoading &&
+                        !activitiesError &&
+                        routeActivities.map((activity) => (
+                          <a
+                            className="route-activity-link"
+                            href={`https://www.strava.com/activities/${activity.strava_id}`}
+                            key={activity.strava_id}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            <span>
+                              {new Date(activity.start_time).toLocaleString(undefined, {
+                                dateStyle: "medium",
+                                timeStyle: "short",
+                              })}
+                            </span>
+                            <span>
+                              {km(activity.distance_km, units).toFixed(1)} {distUnit(units)}
+                            </span>
+                            <span>
+                              {activity.average_watts == null
+                                ? "No power"
+                                : `${activity.average_watts.toFixed(0)} W`}
+                            </span>
+                          </a>
+                        ))}
+                      {!activitiesLoading &&
+                        !activitiesError &&
+                        routeActivities.length === 0 && (
+                          <div className="muted">No rides found for this route.</div>
+                        )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </>
       )}
