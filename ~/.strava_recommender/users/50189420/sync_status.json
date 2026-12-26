@@ -1,9 +1,16 @@
 {
   "activity_history_scan_complete": true,
-  "status": "running",
-  "stage": "clustering",
+  "status": "completed",
+  "stage": "completed",
   "current": null,
   "total": null,
-  "message": "Finding routes in 1687 rides\u2026",
-  "started_at": "2026-12-26T23:41:00.010487+00:00"
+  "message": "Sync completed.",
+  "started_at": "2026-12-26T23:41:00.010487+00:00",
+  "activities": 1687,
+  "new_activities": 0,
+  "routes": 50,
+  "weather_failures": 0,
+  "stream_failures": 0,
+  "model_trained": true,
+  "completed_at": "2026-12-26T23:41:27.147915+00:00"
 }
