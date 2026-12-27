@@ -1,10 +1,12 @@
+import calendar
 import http.server
 import logging
 import threading
 import urllib.parse
 import webbrowser
 from collections.abc import Callable
-from datetime import timezone
+from datetime import datetime, timedelta, timezone
+from typing import Literal
 
 import httpx
 from rich.console import Console
@@ -18,6 +20,8 @@ from strava_recommender.storage import load_tokens, save_tokens
 
 console = Console()
 logger = logging.getLogger(__name__)
+
+SyncHistoryRange = Literal["six_months", "all_time"]
 
 STRAVA_API = "https://www.strava.com/api/v3"
 STRAVA_TOKEN_URL = "https://www.strava.com/oauth/token"
@@ -166,17 +170,23 @@ def _fetch_activity_power_stream(activity_id: int, access_token: str) -> list[fl
     return [float(v) for v in series if v is not None]
 
 
+def _subtract_calendar_months(value: datetime, months: int) -> datetime:
+    month_index = value.year * 12 + value.month - 1 - months
+    year, month = divmod(month_index, 12)
+    month += 1
+    day = min(value.day, calendar.monthrange(year, month)[1])
+    return value.replace(year=year, month=month, day=day)
+
+
 def fetch_cycling_activities(
     user_id: int | None = None,
     *,
     existing_activities: list[EnrichedActivity] | None = None,
-    full_history_scan: bool = False,
+    history_range: SyncHistoryRange = "six_months",
     on_activity: Callable[[int, EnrichedActivity], None] | None = None,
     on_stream_failure: Callable[[int, int], None] | None = None,
 ) -> list[EnrichedActivity]:
-    """Fetch new cycling activities, using an overlapping full-history fetch when requested."""
-    from datetime import datetime
-
+    """Fetch cycling activities from the selected history window, skipping known rides."""
     access_token = _get_access_token(user_id)
     headers = {"Authorization": f"Bearer {access_token}"}
     activities: list[EnrichedActivity] = []
@@ -186,12 +196,15 @@ def fetch_cycling_activities(
         (activity.start_time for activity in existing_activities),
         default=None,
     )
-    if latest_existing is not None and not full_history_scan:
-        if latest_existing.tzinfo is None:
-            latest_existing = latest_existing.replace(tzinfo=timezone.utc)
-        after = int(latest_existing.timestamp()) - 7 * 24 * 60 * 60
-    else:
+    if latest_existing is not None and latest_existing.tzinfo is None:
+        latest_existing = latest_existing.replace(tzinfo=timezone.utc)
+    if history_range == "all_time":
         after = None
+    else:
+        cutoff = _subtract_calendar_months(datetime.now(timezone.utc), 6)
+        if latest_existing is not None:
+            cutoff = max(cutoff, latest_existing - timedelta(days=7))
+        after = int(cutoff.timestamp())
 
     page = 1
     per_page = 100

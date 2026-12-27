@@ -1,16 +1,16 @@
 {
-  "activity_history_scan_complete": true,
   "status": "completed",
   "stage": "completed",
   "current": null,
   "total": null,
   "message": "Sync completed.",
-  "started_at": "2026-12-27T00:08:50.606326+00:00",
+  "history_range": "six_months",
+  "started_at": "2026-12-27T01:35:29.738955+00:00",
   "activities": 1687,
   "new_activities": 0,
   "routes": 50,
   "weather_failures": 0,
   "stream_failures": 0,
   "model_trained": true,
-  "completed_at": "2026-12-27T00:09:24.487913+00:00"
+  "completed_at": "2026-12-27T01:36:04.047854+00:00"
 }

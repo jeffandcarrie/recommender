@@ -325,7 +325,10 @@ def create_app() -> FastAPI:
     ) -> dict[str, int]:
         return {"athlete_id": athlete_id}
 
-    def run_user_sync(athlete_id: int) -> None:
+    def run_user_sync(
+        athlete_id: int,
+        history_range: Literal["six_months", "all_time"],
+    ) -> None:
         def report_progress(
             stage: str,
             current: int | None,
@@ -348,7 +351,11 @@ def create_app() -> FastAPI:
         try:
             from strava_recommender.sync_service import sync_user_data
 
-            result = sync_user_data(athlete_id, progress=report_progress)
+            result = sync_user_data(
+                athlete_id,
+                progress=report_progress,
+                history_range=history_range,
+            )
         except Exception as exc:
             logger.exception("Strava sync failed for athlete %s", athlete_id)
             status = load_sync_status(user_id=athlete_id)
@@ -383,27 +390,25 @@ def create_app() -> FastAPI:
     def start_sync(
         background_tasks: BackgroundTasks,
         athlete_id: int = Depends(authenticated_athlete),
+        history_range: Literal["six_months", "all_time"] = Query("six_months"),
     ) -> dict[str, str]:
         with sync_lock:
             if athlete_id in active_syncs:
                 raise HTTPException(status_code=409, detail="A Strava sync is already running")
-            history_scan_complete = load_sync_status(user_id=athlete_id).get(
-                "activity_history_scan_complete", False
-            )
             save_sync_status(
                 {
-                    "activity_history_scan_complete": history_scan_complete,
                     "status": "running",
                     "stage": "starting",
                     "current": None,
                     "total": None,
                     "message": "Starting sync…",
+                    "history_range": history_range,
                     "started_at": datetime.now(timezone.utc).isoformat(),
                 },
                 user_id=athlete_id,
             )
             active_syncs.add(athlete_id)
-        background_tasks.add_task(run_user_sync, athlete_id)
+        background_tasks.add_task(run_user_sync, athlete_id, history_range)
         return {"status": "running"}
 
     @app.get("/api/sync")

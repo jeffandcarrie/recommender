@@ -29,7 +29,7 @@ def sync() -> None:
     console.print("Checking Strava for new cycling activities...")
     new_activities = fetch_cycling_activities(
         existing_activities=existing,
-        full_history_scan=True,
+        history_range="all_time",
     )
     console.print(f"Found [bold]{len(new_activities)}[/bold] new cycling activities.")
 

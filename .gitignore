@@ -5,6 +5,7 @@ dist/
 build/
 .env
 *.joblib
+.strava_recommender/
 .venv/
 .ruff_cache/
 .pytest_cache/

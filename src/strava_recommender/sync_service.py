@@ -1,6 +1,7 @@
 import logging
 from collections.abc import Callable
-from datetime import timezone
+from datetime import datetime, timezone
+from typing import Literal
 
 import httpx
 
@@ -11,12 +12,13 @@ from strava_recommender.models.activity import EnrichedActivity
 from strava_recommender.predictor import train
 from strava_recommender.storage import (
     load_activities,
-    load_sync_status,
     save_activities,
     save_routes,
-    save_sync_status,
 )
-from strava_recommender.strava_client import fetch_cycling_activities
+from strava_recommender.strava_client import (
+    _subtract_calendar_months,
+    fetch_cycling_activities,
+)
 from strava_recommender.weather_client import get_historical_weather
 
 logger = logging.getLogger(__name__)
@@ -27,9 +29,16 @@ ProgressReporter = Callable[
 ]
 
 
+def _activity_start_utc(activity: EnrichedActivity) -> datetime:
+    if activity.start_time.tzinfo is None:
+        return activity.start_time.replace(tzinfo=timezone.utc)
+    return activity.start_time.astimezone(timezone.utc)
+
+
 def sync_user_data(
     user_id: int,
     progress: ProgressReporter | None = None,
+    history_range: Literal["six_months", "all_time"] = "six_months",
 ) -> dict[str, int | bool]:
     """Fetch, enrich, cluster, and train from one user's Strava activities."""
     def report(
@@ -91,26 +100,21 @@ def sync_user_data(
         )
 
     existing = load_activities(user_id=user_id)
-    history_scan_complete = load_sync_status(user_id=user_id).get(
-        "activity_history_scan_complete", False
+    range_description = (
+        "all-time history" if history_range == "all_time" else "the last 6 months"
     )
-    full_history_scan = bool(existing) and not history_scan_complete
     report(
         "fetching",
         0,
         None,
-        (
-            "Checking your Strava history once for newly supported rides…"
-            if full_history_scan
-            else "Checking Strava for new rides…"
-            if existing
-            else "Fetching your ride history from Strava…"
-        ),
+        f"Checking Strava for rides in {range_description}…"
+        if existing
+        else f"Fetching rides from Strava for {range_description}…",
     )
     new_activities = fetch_cycling_activities(
         user_id,
         existing_activities=existing,
-        full_history_scan=full_history_scan,
+        history_range=history_range,
         on_activity=report_fetched_activity,
         on_stream_failure=report_stream_failure,
     )
@@ -118,9 +122,17 @@ def sync_user_data(
     to_enrich = [
         activity for activity in new_activities if activity.strava_id not in existing_ids
     ]
+    weather_candidates = to_enrich
+    if history_range == "six_months":
+        weather_cutoff = _subtract_calendar_months(datetime.now(timezone.utc), 6)
+        weather_candidates = [
+            activity
+            for activity in existing
+            if _activity_start_utc(activity) >= weather_cutoff
+        ] + to_enrich
     weather_targets = [
         activity
-        for activity in to_enrich
+        for activity in weather_candidates
         if not activity.indoor
         and activity.start_lat is not None
         and activity.start_lon is not None
@@ -132,7 +144,7 @@ def sync_user_data(
             "enriching_weather",
             0,
             len(weather_targets),
-            f"Enriching weather for {len(weather_targets)} new rides…",
+            f"Enriching weather for {len(weather_targets)} rides in the sync range…",
         )
         for index, activity in enumerate(weather_targets, 1):
             report(
@@ -141,19 +153,7 @@ def sync_user_data(
                 len(weather_targets),
                 f"Enriching weather for ride {index} of {len(weather_targets)}…",
             )
-            start_time = activity.start_time
-            if start_time.tzinfo is None:
-                start_time = start_time.replace(tzinfo=timezone.utc)
-            elif existing:
-                report(
-                    "enriching_weather",
-                    0,
-                    0,
-                    "No new outdoor rides need weather enrichment.",
-                )
-            else:
-                start_time = start_time.astimezone(timezone.utc)
-            unix_timestamp = int(start_time.timestamp())
+            unix_timestamp = int(_activity_start_utc(activity).timestamp())
             try:
                 weather = get_historical_weather(
                     activity.start_lat,
@@ -171,6 +171,13 @@ def sync_user_data(
             for key, value in weather.items():
                 setattr(activity, key, value)
             activity.temp_stress = temp_stress(activity.temp_c)
+    elif existing:
+        report(
+            "enriching_weather",
+            0,
+            0,
+            "No new outdoor rides need weather enrichment.",
+        )
     else:
         report(
             "enriching_weather",
@@ -185,9 +192,6 @@ def sync_user_data(
     geocode_routes(routes)
     save_activities(updated_activities, user_id=user_id)
     save_routes(routes, user_id=user_id)
-    sync_status = load_sync_status(user_id=user_id)
-    sync_status["activity_history_scan_complete"] = True
-    save_sync_status(sync_status, user_id=user_id)
 
     feature_matrix = build_feature_matrix(updated_activities, routes)
     model_trained = not feature_matrix.empty

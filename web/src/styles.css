@@ -133,6 +133,15 @@ a {
   flex-wrap: wrap;
 }
 
+.sync-history-range {
+  background: #0f1115;
+  color: #e6e8ec;
+  border: 1px solid #2a3040;
+  border-radius: 4px;
+  padding: 6px 8px;
+  font-size: 13px;
+}
+
 .sync-progress progress {
   display: block;
   width: 100%;
@@ -303,7 +312,8 @@ a {
   color: #fc4c02;
 }
 
-.route-activities {
+.route-activities,
+.week-activities {
   display: grid;
   gap: 6px;
   margin-top: 10px;
@@ -311,7 +321,35 @@ a {
   border-top: 1px solid #232834;
 }
 
-.route-activity-link {
+.route-activity-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: #9aa0a8;
+}
+
+.route-activity-controls select {
+  background: #0f1115;
+  color: #e6e8ec;
+  border: 1px solid #2a3040;
+  border-radius: 4px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.week-rides-toggle {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: #e6e8ec;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.route-activity-link,
+.week-activity-link {
   display: flex;
   justify-content: space-between;
   gap: 10px;
@@ -320,6 +358,7 @@ a {
   text-decoration: none;
 }
 
-.route-activity-link:hover {
+.route-activity-link:hover,
+.week-activity-link:hover {
   color: #fc4c02;
 }

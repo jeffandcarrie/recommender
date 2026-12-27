@@ -27,6 +27,7 @@ import {
   GainMetric,
   Metric,
   Recommendation,
+  SyncHistoryRange,
   ApiError,
   fetchMe,
   fetchActivities,
@@ -402,10 +403,17 @@ function WeeklyPerformanceGainCard({
   metric: GainMetric;
   setMetric: (metric: GainMetric) => void;
 }) {
+  const units = useUnits();
+  const [expandedWeek, setExpandedWeek] = useState<string | null>(null);
   const { data, isLoading, error } = useQuery({
     queryKey: ["weekly-performance-gains", metric],
     queryFn: () => fetchWeeklyPerformanceGains(metric),
   });
+  const {
+    data: activities,
+    isLoading: activitiesLoading,
+    error: activitiesError,
+  } = useQuery({ queryKey: ["activities"], queryFn: fetchActivities });
 
   const chartData = data
     ? data
@@ -490,27 +498,93 @@ function WeeklyPerformanceGainCard({
       )}
       {data && data.length > 0 && (
         <div className="routes-list">
-          {data.slice(-10).reverse().map((row) => (
-            <div key={row.week} className="route-row">
-              <div className="route-row-head">
-                <span className="route-row-title">{formatIsoWeekRange(row.week_start)}</span>
-                <span className="muted" style={{ fontSize: 12 }}>
-                  +{row.total_improvement.toFixed(0)} {row.metric_unit}
-                </span>
+          {data.slice(-10).reverse().map((row) => {
+            const weekStart = new Date(`${row.week_start.slice(0, 10)}T00:00:00Z`);
+            const weekEnd = new Date(weekStart);
+            weekEnd.setUTCDate(weekEnd.getUTCDate() + 7);
+            const weekActivities = (activities ?? [])
+              .filter((activity) => {
+                const startTime = new Date(activity.start_time);
+                return startTime >= weekStart && startTime < weekEnd;
+              })
+              .sort(
+                (a, b) =>
+                  new Date(b.start_time).getTime() - new Date(a.start_time).getTime(),
+              );
+            const isExpanded = expandedWeek === row.week;
+
+            return (
+              <div key={row.week} className="route-row">
+                <div className="route-row-head">
+                  <span className="route-row-title">{formatIsoWeekRange(row.week_start)}</span>
+                  <span className="muted" style={{ fontSize: 12 }}>
+                    +{row.total_improvement.toFixed(0)} {row.metric_unit}
+                  </span>
+                </div>
+                <div className="route-row-weather">
+                  <span>{row.key_driver}</span>
+                  <button
+                    className="week-rides-toggle"
+                    type="button"
+                    aria-label={`${isExpanded ? "Hide" : "Show"} activities for ${formatIsoWeekRange(
+                      row.week_start,
+                    )}`}
+                    aria-expanded={isExpanded}
+                    aria-controls={`week-activities-${row.week}`}
+                    onClick={() => setExpandedWeek(isExpanded ? null : row.week)}
+                  >
+                    {row.ride_count} rides
+                  </button>
+                  <span>{row.hard_session_count} hard sessions</span>
+                </div>
+                <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
+                  {row.training_summary}
+                </div>
+                <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+                  Route mix: {row.route_names.slice(0, 3).join(" · ") || "No route gains"}
+                </div>
+                {isExpanded && (
+                  <div className="week-activities" id={`week-activities-${row.week}`}>
+                    {activitiesLoading && <div className="muted">Loading activities…</div>}
+                    {activitiesError && (
+                      <div className="error">{(activitiesError as Error).message}</div>
+                    )}
+                    {!activitiesLoading &&
+                      !activitiesError &&
+                      weekActivities.map((activity) => (
+                        <a
+                          className="week-activity-link"
+                          href={`https://www.strava.com/activities/${activity.strava_id}`}
+                          key={activity.strava_id}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          <span>
+                            {new Date(activity.start_time).toLocaleString(undefined, {
+                              dateStyle: "medium",
+                              timeStyle: "short",
+                            })}
+                          </span>
+                          <span>
+                            {km(activity.distance_km, units).toFixed(1)} {distUnit(units)}
+                          </span>
+                          <span>
+                            {activity.average_watts == null
+                              ? "No power"
+                              : `${activity.average_watts.toFixed(0)} W`}
+                          </span>
+                        </a>
+                      ))}
+                    {!activitiesLoading &&
+                      !activitiesError &&
+                      weekActivities.length === 0 && (
+                        <div className="muted">No matching activities found.</div>
+                      )}
+                  </div>
+                )}
               </div>
-              <div className="route-row-weather">
-                <span>{row.key_driver}</span>
-                <span>{row.ride_count} rides</span>
-                <span>{row.hard_session_count} hard sessions</span>
-              </div>
-              <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
-                {row.training_summary}
-              </div>
-              <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
-                Route mix: {row.route_names.slice(0, 3).join(" · ") || "No route gains"}
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
@@ -745,6 +819,11 @@ function RoutesCard() {
   const units = useUnits();
   const [hoveredId, setHoveredId] = useState<number | null>(null);
   const [selectedRouteId, setSelectedRouteId] = useState<number | null>(null);
+  const [routeHistoryRange, setRouteHistoryRange] = useState<"six-months" | "all">(
+    "six-months",
+  );
+  const sixMonthsAgo = new Date();
+  sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 6);
   const { data, isLoading, error } = useQuery({
     queryKey: ["routes", "with-weather"],
     queryFn: () => fetchRoutes(true),
@@ -782,7 +861,12 @@ function RoutesCard() {
             {sorted.map((r) => {
               const isSelected = selectedRouteId === r.route_id;
               const routeActivities = (activities ?? [])
-                .filter((activity) => activity.route_id === r.route_id)
+                .filter(
+                  (activity) =>
+                    activity.route_id === r.route_id &&
+                    (routeHistoryRange === "all" ||
+                      new Date(activity.start_time) >= sixMonthsAgo),
+                )
                 .sort(
                   (a, b) =>
                     new Date(b.start_time).getTime() - new Date(a.start_time).getTime(),
@@ -845,6 +929,24 @@ function RoutesCard() {
                       {activitiesError && (
                         <div className="error">{(activitiesError as Error).message}</div>
                       )}
+                      <div className="route-activity-controls">
+                        <label htmlFor={`route-history-range-${r.route_id}`}>Show</label>
+                        <select
+                          id={`route-history-range-${r.route_id}`}
+                          aria-label="Ride history range"
+                          value={routeHistoryRange}
+                          onChange={(event) =>
+                            setRouteHistoryRange(event.target.value === "all" ? "all" : "six-months")
+                          }
+                        >
+                          <option value="six-months">Last 6 months</option>
+                          <option value="all">All time</option>
+                        </select>
+                        <span className="muted">
+                          {routeActivities.length} ride
+                          {routeActivities.length === 1 ? "" : "s"}
+                        </span>
+                      </div>
                       {!activitiesLoading &&
                         !activitiesError &&
                         routeActivities.map((activity) => (
@@ -874,7 +976,11 @@ function RoutesCard() {
                       {!activitiesLoading &&
                         !activitiesError &&
                         routeActivities.length === 0 && (
-                          <div className="muted">No rides found for this route.</div>
+                          <div className="muted">
+                            {routeHistoryRange === "all"
+                              ? "No rides found for this route."
+                              : "No rides for this route in the last 6 months."}
+                          </div>
                         )}
                     </div>
                   )}
@@ -915,6 +1021,8 @@ function UnitsToggle({
 
 export function App() {
   const [gainMetric, setGainMetric] = useState<GainMetric>("total_kj");
+  const [syncHistoryRange, setSyncHistoryRange] =
+    useState<SyncHistoryRange>("six_months");
   const queryClient = useQueryClient();
   const userQuery = useQuery({
     queryKey: ["me"],
@@ -988,9 +1096,23 @@ export function App() {
           </div>
           <div className="account-controls">
             <span className="muted">Strava athlete {userQuery.data.athlete_id}</span>
+            <select
+              className="sync-history-range"
+              aria-label="Strava sync history range"
+              value={syncHistoryRange}
+              onChange={(event) =>
+                setSyncHistoryRange(
+                  event.target.value === "all_time" ? "all_time" : "six_months",
+                )
+              }
+              disabled={syncMutation.isPending || syncStatus?.status === "running"}
+            >
+              <option value="six_months">Last 6 months</option>
+              <option value="all_time">All time</option>
+            </select>
             <button
               className="btn"
-              onClick={() => syncMutation.mutate()}
+              onClick={() => syncMutation.mutate(syncHistoryRange)}
               disabled={syncMutation.isPending || syncStatus?.status === "running"}
             >
               {syncStatus?.status === "running" ? "Syncing…" : "Sync Strava"}

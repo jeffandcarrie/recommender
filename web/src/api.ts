@@ -8,6 +8,7 @@ export type Metric =
 
 export type Bucket = "month" | "week";
 export type GainMetric = "normalized_power" | "total_kj";
+export type SyncHistoryRange = "six_months" | "all_time";
 
 export type TimeseriesPoint = {
   date: string;
@@ -105,6 +106,7 @@ export class ApiError extends Error {
 export type CurrentUser = { athlete_id: number };
 export type SyncStatus = {
   status: "idle" | "running" | "completed" | "failed";
+  history_range?: SyncHistoryRange;
   stage?: string;
   current?: number | null;
   total?: number | null;
@@ -132,7 +134,8 @@ async function post<T>(url: string): Promise<T | undefined> {
 
 export const fetchMe = () => get<CurrentUser>("/api/me");
 export const fetchSyncStatus = () => get<SyncStatus>("/api/sync");
-export const startSync = () => post<{ status: string }>("/api/sync");
+export const startSync = (historyRange: SyncHistoryRange) =>
+  post<{ status: string }>(`/api/sync?history_range=${historyRange}`);
 export const logout = () => post<void>("/auth/logout");
 
 export const fetchTimeseries = (metric: Metric, bucket: Bucket) =>

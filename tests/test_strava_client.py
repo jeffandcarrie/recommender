@@ -84,11 +84,34 @@ def test_virtual_ride_without_gps_is_imported_as_indoor(monkeypatch):
     assert activities[0].start_lon is None
 
 
+def test_initial_sync_defaults_to_last_six_months(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    request = httpx.Request("GET", "https://www.strava.com/api/v3/athlete/activities")
+    request_params = []
+    now = datetime.now(timezone.utc)
+
+    monkeypatch.setattr(strava_client, "_get_access_token", lambda user_id: "access-token")
+
+    def get_activities(url, *, params, **kwargs):
+        request_params.append(params)
+        return httpx.Response(200, json=[], request=request)
+
+    monkeypatch.setattr(strava_client.httpx, "get", get_activities)
+
+    activities = strava_client.fetch_cycling_activities(user_id=1234)
+
+    after = datetime.fromtimestamp(request_params[0]["after"], timezone.utc)
+    assert activities == []
+    assert now - timedelta(days=185) < after < now - timedelta(days=180)
+
+
 def test_resync_requests_since_latest_activity_and_skips_known_power_streams(monkeypatch):
-    from datetime import datetime, timezone
+    from datetime import datetime, timedelta, timezone
 
     from strava_recommender.models.activity import EnrichedActivity
 
+    existing_start = datetime.now(timezone.utc) - timedelta(days=10)
     existing_activity = EnrichedActivity(
         strava_id=1234,
         start_lat=42.0,
@@ -96,7 +119,7 @@ def test_resync_requests_since_latest_activity_and_skips_known_power_streams(mon
         distance_m=12000.0,
         elevation_gain_m=50.0,
         average_speed_mps=5.0,
-        start_time=datetime(2024, 6, 1, 10, 0, tzinfo=timezone.utc),
+        start_time=existing_start,
         elapsed_seconds=2400,
         moving_seconds=2300,
     )
@@ -107,14 +130,14 @@ def test_resync_requests_since_latest_activity_and_skips_known_power_streams(mon
         "distance": 12000.0,
         "total_elevation_gain": 50.0,
         "average_speed": 5.0,
-        "start_date": "2024-06-01T10:00:00Z",
+        "start_date": existing_start.isoformat().replace("+00:00", "Z"),
         "elapsed_time": 2400,
         "moving_time": 2300,
     }
     new_data = {
         **existing_data,
         "id": 5678,
-        "start_date": "2024-06-02T10:00:00Z",
+        "start_date": (existing_start + timedelta(days=1)).isoformat().replace("+00:00", "Z"),
     }
     request = httpx.Request("GET", "https://www.strava.com/api/v3/athlete/activities")
     request_params = []
@@ -149,7 +172,7 @@ def test_resync_requests_since_latest_activity_and_skips_known_power_streams(mon
     strava_client.fetch_cycling_activities(
         user_id=1234,
         existing_activities=[existing_activity],
-        full_history_scan=True,
+        history_range="all_time",
     )
 
     assert "after" not in request_params[0]
